@@ -4039,7 +4039,7 @@ const FB_DOC="casas/principal";
 // Versão do app/formato. Vai no documento da nuvem e as REGRAS do Firestore exigem v >= esta versão
 // para gravar: apps antigos (ainda abertos em algum aparelho) não conseguem mais sobrescrever os
 // dados. Se a nuvem tiver uma versão MAIOR que a deste app, ele para de gravar e pede para recarregar.
-const APP_VERSAO_TXT="2026.11.26-14";
+const APP_VERSAO_TXT="2026.12.23-2";
 // número inteiro da versão, tirado do texto: "2026.10.02-9" → 2026100209 (sobe a cada publicação)
 const APP_VERSAO=(t=>{const m=t.match(/^(\d{4})\.(\d{2})\.(\d{2})-(\d+)$/);return m?+(m[1]+m[2]+m[3]+m[4].padStart(2,"0")):0;})(APP_VERSAO_TXT);
 marcarVersaoLocal();
@@ -4761,8 +4761,9 @@ function limpar(c,r){let tam=0;try{tam=JSON.stringify(r).length;}catch(e){tam=MA
   if(c==="compras"){LISTA(x,"itens");x.itens=x.itens.filter(i=>i&&typeof i==="object"&&!Array.isArray(i));["data","pagamento","mercadoId","chave","listaId","cartaoId"].forEach(k=>TXT(x,k));
     if(x.cartoes!=null)x.cartoes=Array.isArray(x.cartoes)?x.cartoes.filter(k=>k&&typeof k==="object"&&typeof k.id==="string"&&isFinite(+k.valor)).map(k=>({id:k.id.slice(0,48),valor:+k.valor})):[];}
   if(c==="produtos"){LISTA(x,"apelidos");LISTA(x,"cods");x.apelidos=x.apelidos.map(String);x.cods=x.cods.map(String);["nome","secao","un"].forEach(k=>TXT(x,k));
-    if(x.sobra!=null&&!(typeof x.sobra==="object"&&!Array.isArray(x.sobra)&&isFinite(+x.sobra.qtd)&&+x.sobra.qtd>=0&&/^\d{4}-\d{2}-\d{2}$/.test(String(x.sobra.em))))delete x.sobra;}
-  if(c==="itens"&&x.precoRef!=null){const r=x.precoRef;x.precoRef=r&&typeof r==="object"&&!Array.isArray(r)&&numOk(r.p,1e7,0.001)&&dataIsoOk(r.d)?Object.assign({p:r2(+r.p),r:String(r.r??"").slice(0,30),d:r.d},typeof r.m==="string"&&r.m?{m:r.m.slice(0,30)}:{},typeof r.k==="string"&&r.k?{k:r.k.slice(0,60)}:{}):undefined;if(x.precoRef===undefined)delete x.precoRef;}
+    if(x.sobra!=null&&!(typeof x.sobra==="object"&&!Array.isArray(x.sobra)&&isFinite(+x.sobra.qtd)&&+x.sobra.qtd>=0&&/^\d{4}-\d{2}-\d{2}$/.test(String(x.sobra.em))))delete x.sobra;
+    if(x.embPref!=null){const e=x.embPref;x.embPref=e&&typeof e==="object"&&!Array.isArray(e)&&typeof e.chave==="string"&&e.chave?{chave:e.chave.slice(0,30),rot:String(e.rot??"").slice(0,30)}:undefined;if(x.embPref===undefined)delete x.embPref;}}
+  if(c==="itens"&&x.precoRef!=null){const r=x.precoRef;x.precoRef=r&&typeof r==="object"&&!Array.isArray(r)&&numOk(r.p,1e7,0.001)&&dataIsoOk(r.d)?Object.assign({p:r2(+r.p),r:String(r.r??"").slice(0,30),d:r.d},typeof r.m==="string"&&r.m?{m:r.m.slice(0,30)}:{},typeof r.k==="string"&&r.k?{k:r.k.slice(0,60)}:{},typeof r.n==="string"&&r.n?{n:r.n.slice(0,70)}:{},typeof r.e==="string"&&r.e?{e:r.e.slice(0,30)}:{},r.f?{f:1}:{},+r.v>=2?{v:Math.min(99,Math.round(+r.v))}:{}):undefined;if(x.precoRef===undefined)delete x.precoRef;}
   if(c==="listas"&&x.orcamento!=null){if(numOk(x.orcamento,1e7,0))x.orcamento=r2(+x.orcamento);else delete x.orcamento;}
   if(c==="listas"||c==="itens"||c==="mercados"){["nome","secao","un","estado","status","listaId","produtoId","apelido","rede","cnpj","endereco","mercadoId","arquivada"].forEach(k=>TXT(x,k));}
   if(c==="config"){const t=tipoConfig(x.id);if(t)return limparConfigNovo(t,x);LISTA(x,"anos");x.anos=x.anos.map(String);TXT(x,"worker");if(!x.ofertas||typeof x.ofertas!=="object")x.ofertas={};if(x.cartoesVR!=null)x.cartoesVR=limparCartoes(x.cartoesVR);}
@@ -5089,6 +5090,12 @@ CP.resumoPrecos=function(){return CP.vivos("produtos").map(p=>{const h=CP.histor
 
 // ---------- inteligência simples, sem IA ----------
 // estimativa da lista pelos preços que você já pagou
+// estimativa de UM item (preço de referência recente > último preço pago); null = sem preço conhecido
+CP.estimativaItem=function(i){const q=+i.qtd||1,pr=i.precoRef&&+i.precoRef.p>0&&dias(i.precoRef.d,hoje())<=2?i.precoRef:null;
+  if(pr)return r2(pr.p*q);const u=i.produtoId&&CP.ultimoPreco(i.produtoId);return u?r2(u.vUnit*q):null;};
+// itens da lista que ainda esperam uma nota: os que já entraram numa compra salva (compraId de compra viva) ficam de fora — uma lista pode ter várias notas
+CP.itensParaNota=function(lid){const vivas=new Set(CP.comprasVivas().map(c=>c.id));
+  return CP.itensDa(lid).filter(i=>i.estado!=="dispensado"&&!(i.compraId&&vivas.has(i.compraId)));};
 CP.previaLista=function(lid){let total=0,com=0,sem=0,velhos=0;
   let ref=0;
   CP.itensDa(lid).filter(i=>i.estado!=="faltou"&&i.estado!=="dispensado").forEach(i=>{
@@ -5142,7 +5149,12 @@ const mercadoOk=id=>typeof id==="string"&&ID_OK.test(id)?id:"";
 CP.definirMercadoItem=function(iid,mercadoId){const i=CP.por("itens",iid);if(!i)return false;const m=mercadoOk(mercadoId);
   if((i.mercadoId||"")===m)return false;if(m)i.mercadoId=m;else delete i.mercadoId;delete i.precoRef;CP.salvarReg("itens",i);return true;};
 // preço de referência de hoje (vindo da consulta nos sites): {p: preço unitário, r: mercado/rede, d: data}
-CP.definirPrecoRef=function(iid,p,rede,medida,chave){const i=CP.por("itens",iid);if(!i||!(+p>0))return false;i.precoRef={p:r2(+p),r:String(rede||"").slice(0,30),d:hoje()};if(medida)i.precoRef.m=String(medida).slice(0,30);if(chave)i.precoRef.k=String(chave).slice(0,60);CP.salvarReg("itens",i);return true;};
+CP.definirPrecoRef=function(iid,p,rede,medida,chave,extra){const i=CP.por("itens",iid);if(!i||!(+p>0))return false;i.precoRef={p:r2(+p),r:String(rede||"").slice(0,30),d:hoje()};if(medida)i.precoRef.m=String(medida).slice(0,30);if(chave)i.precoRef.k=String(chave).slice(0,60);
+  if(extra&&typeof extra==="object"){if(extra.n)i.precoRef.n=String(extra.n).slice(0,70);if(extra.e)i.precoRef.e=String(extra.e).slice(0,30);if(extra.f)i.precoRef.f=1;if(extra.v>=2)i.precoRef.v=Math.min(99,Math.round(extra.v));}
+  CP.salvarReg("itens",i);return true;};
+// tamanho de embalagem que o usuário prefere para um produto (vale para os próximos itens iguais): {chave,rot}
+CP.definirEmbPref=function(pid,emb){const p=pid&&CP.por("produtos",pid);if(!p||!emb||!emb.chave)return false;p.embPref={chave:String(emb.chave).slice(0,30),rot:String(emb.rot||"").slice(0,30)};CP.salvarReg("produtos",p);return true;};
+CP.embPrefDe=function(item){const p=item&&item.produtoId&&CP.por("produtos",item.produtoId);return p&&p.embPref&&p.embPref.chave?p.embPref:null;};
 // o mercado (registro) de uma rede/site: o que já existe com essa rede, senão cria um com id fixo (igual em todos os aparelhos)
 CP.mercadoDaRede=function(rede){rede=String(rede||"").slice(0,30);if(!rede)return"";
   const ja=CP.vivos("mercados").filter(m=>m.rede===rede||CP.norm(m.apelido||m.nome)===CP.norm(rede)).sort((a,b)=>String(a.id).localeCompare(String(b.id)))[0];if(ja)return ja.id;
@@ -5801,7 +5813,7 @@ CP.casar=function(linhas,itensLista,cnpj){
 // ---------- conferência: monta o rascunho a partir da nota (ou manual) ----------
 // rascunho = {listaId, mercado:{cnpj,nome,endereco}, data, chave, origem, linhas:[{desc,cod,qtd,un,vUnit,vTotal,itemId|null}],
 //             faltas:{itemId: "faltou"|"outro"|"dispensado"|"pego"}, outro:{itemId:{mercado,valor}}, total, pagamento, valorVA}
-CP.rascunhoDaNota=function(n,lid){const its=lid?CP.itensDa(lid).filter(i=>i.estado!=="dispensado"):[];
+CP.rascunhoDaNota=function(n,lid){const its=lid?CP.itensParaNota(lid):[];
   const cas=CP.casar(n.itens,its,n.cnpj);
   const linhas=n.itens.map((x,i)=>Object.assign({},x,{itemId:cas[i]?cas[i].item.id:null,conf:cas[i]?cas[i].s:0}));
   const pagVA=(n.pagamentos||[]).filter(p=>p.tipo==="va").reduce((s,p)=>s+p.valor,0);
@@ -5820,19 +5832,30 @@ CP.confirmarPagamento=function(rc,tipo,valorVA){if(!rc||!TEM(CP.PAGAMENTOS,tipo)
   rc.pagamento=tipo;rc.valorVA=tipo==="misto"?CP.r2(Math.max(0,CP.numBR(valorVA))):tipo==="va"?CP.r2(+rc.total||0):0;
   rc.pagamentoIncerto=false;rc.pagamentoConfirmado=true;return rc;};
 CP.pagamentoPendente=rc=>!!(rc&&rc.pagamentoIncerto&&!rc.pagamentoConfirmado);
-CP.rascunhoManual=function(lid){const its=lid?CP.itensDa(lid):[];
+CP.rascunhoManual=function(lid){const its=lid?CP.itensParaNota(lid):[];
   const linhas=its.filter(i=>i.estado==="pego").map(i=>{const u=i.produtoId&&CP.ultimoPreco(i.produtoId);
     return{desc:i.nome,cod:"",qtd:+i.qtd||1,un:(i.un||"un").toUpperCase(),vUnit:u?u.vUnit:0,vTotal:u?CP.r2(u.vUnit*(+i.qtd||1)):0,itemId:i.id,conf:1};});
   return{listaId:lid||null,mercado:{},mercadoId:"",data:CP.hoje(),chave:"",origem:"manual",linhas,faltas:{},outro:{},total:0,desconto:0,pagamento:CP.config().pagPadrao,valorVA:0};};
 // o que a conferência mostra: itens da lista não achados na nota, a mais, previsto × pago
-CP.analisar=function(rc){const its=rc.listaId?CP.itensDa(rc.listaId).filter(i=>i.estado!=="dispensado"&&i.estado!=="faltou"):[];
+CP.analisar=function(rc){const its=rc.listaId?CP.itensParaNota(rc.listaId).filter(i=>i.estado!=="faltou"):[];
   const usados=new Set(rc.linhas.map(l=>l.itemId).filter(Boolean));
   const naoAchados=its.filter(i=>!usados.has(i.id));
   const extras=rc.linhas.filter(l=>!l.itemId);
   const soma=CP.r2(rc.linhas.reduce((s,l)=>s+(+l.vTotal||0),0));
   const total=CP.r2(+rc.total||soma);
-  const prev=rc.listaId?CP.previaLista(rc.listaId):{total:0};
-  return{naoAchados,extras,somaExtras:CP.r2(extras.reduce((s,l)=>s+(+l.vTotal||0),0)),soma,total,difSoma:CP.r2(total-soma),previsto:prev.total,passou:CP.r2(total-prev.total)};};
+  // previsto = só o que ainda espera nota (uma lista pode ter várias notas); explicação em partes: total = previsto ± preço dos itens da lista + a mais − o que não veio + descontos
+  let previsto=0,prevCasados=0,pagoCasados=0,semPrevN=0,semPrevPago=0,prevNao=0,naoSem=0;
+  its.forEach(i=>{const e=CP.estimativaItem(i);if(e!=null)previsto+=e;});
+  rc.linhas.forEach(l=>{if(!l.itemId)return;const it=its.find(x=>x.id===l.itemId),e=it?CP.estimativaItem(it):null;if(e==null){semPrevN++;semPrevPago+=+l.vTotal||0;}else{prevCasados+=e;pagoCasados+=+l.vTotal||0;}});
+  naoAchados.forEach(i=>{const e=CP.estimativaItem(i);if(e==null)naoSem++;else prevNao+=e;});
+  previsto=CP.r2(previsto);const passou=CP.r2(total-previsto);
+  return{naoAchados,extras,somaExtras:CP.r2(extras.reduce((s,l)=>s+(+l.vTotal||0),0)),soma,total,difSoma:CP.r2(total-soma),previsto,passou,
+    passouPct:previsto>0?Math.round(passou/previsto*1000)/10:null,prevCasados:CP.r2(prevCasados),pagoCasados:CP.r2(pagoCasados),difPreco:CP.r2(pagoCasados-prevCasados),
+    semPrevN,semPrevPago:CP.r2(semPrevPago),prevNao:CP.r2(prevNao),naoSem};};
+// linha "a mais" que talvez seja um item da lista que não casou (para a tela oferecer "ligar")
+CP.sugestaoLigar=function(rc,k){const an=CP.analisar(rc),l=rc.linhas[k];if(!l||l.itemId||!an.naoAchados.length)return null;
+  let best=null,bs=0;an.naoAchados.forEach(i=>{const s=CP.semelhanca(i.nome,l.desc);if(s>bs){bs=s;best=i;}});
+  return bs>=.35?best:null;};
 // item da lista que não apareceu na nota: se estava marcado "peguei", continua pego (mas a tela avisa);
 // se não estava, o padrão é "ficou faltando" (vai para a próxima lista)
 CP.escolhaPadrao=it=>it.estado==="pego"?"pego":it.estado==="outroMercado"?"outro":"faltou";
@@ -5869,9 +5892,11 @@ CP.salvarCompra=function(rc){const a=CP.analisar(rc);
   // o que faltou vai para a próxima lista aberta (ou uma nova)
   if(proxima.length||extrasProxima.length){let l2=CP.listasAbertas().find(l=>l.id!==rc.listaId);if(!l2){const fixo=rc.listaId?("prox-"+rc.listaId).slice(0,48):undefined;l2=(fixo&&CP.por("listas",fixo))||CP.novaLista("Faltou da última compra",fixo);} // id fixo: dois aparelhos que finalizam a mesma compra sem sinal chegam à MESMA lista
     proxima.forEach(it=>CP.addItem(l2.id,it.nome,it.qtd,it.un,it.mercadoId,it.id));extrasProxima.forEach(x=>CP.addItem(l2.id,x.nome,x.qtd,x.un));}
-  if(rc.listaId){const l=CP.por("listas",rc.listaId);if(l&&!CP.itensDa(l.id).some(i=>i.estado==="pendente")){l.status="fechada";l.fechada=CP.hoje();CP.salvarReg("listas",l);}}
+  // a lista só se fecha sozinha quando não resta item pendente NEM item "pego" esperando nota (pode haver outra nota: mantimento num mercado, o resto em outro)
+  let aguardando=0;if(rc.listaId){const l=CP.por("listas",rc.listaId);const todos=CP.itensDa(l?l.id:rc.listaId);aguardando=l?CP.itensParaNota(l.id).filter(i=>i.estado==="pego").length:0;
+    if(l&&!todos.some(i=>i.estado==="pendente")&&!aguardando){l.status="fechada";l.fechada=CP.hoje();CP.salvarReg("listas",l);}}
   CP.precisaAnos=true;CP.gravar();
-  return{compra:c,analise:a,faltou:proxima.length};};
+  return{compra:c,analise:a,faltou:proxima.length,aguardandoNota:aguardando};};
 
 // ---------- "peguei algo a mais" (linha da nota que não estava na lista) ----------
 // Cada linha a mais tem um destino ESCOLHIDO pela pessoa (nada acontece sozinho; dá para trocar até salvar):
@@ -6121,7 +6146,7 @@ function telaLista(){
       <div class="cp-nome" role="button" tabindex="0" aria-label="editar ${esc(i.nome)}" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();CP.editar('${A(i.id)}')}" onclick="CP.editar('${A(i.id)}')"><span class="cp-emo" aria-hidden="true">${esc(emojiDe(i))}</span><b>${esc(i.nome)}</b> <span class="note" style="margin:0">${esc(fmtQtd(i.qtd))} ${esc(i.un||"un")}</span> ${tag}${i.aMais?' <span class="pill rose">a mais</span>':""}${(()=>{try{const m=CP.mercadoDoItem(i);return m?` <span class="pill">📍 ${esc(CP.nomeMercado(m))}</span>`:"";}catch(e){return"";}})()}
         <div class="note" style="margin:0">${ok&&i.pegoPor?"✓ "+esc(i.pegoPor)+(i.pegoEm?" às "+new Date(i.pegoEm).toLocaleTimeString("pt-BR",{hour:"2-digit",minute:"2-digit"}):""):i.resp?"🙋 "+esc(i.resp):""}${u?(()=>{const f=CP.idadePreco(u.data);return` · últ. ${F(u.vUnit)} (${esc(u.mercado)}, ${dataBR(u.data)} · <span class="cp-idade ${f.faixa}">${esc(f.txt)}</span>)`;})():""}</div>${precoItemHtml(i)}</div>
       <button class="btn cp-mini cp-del" style="flex:none;min-width:44px;min-height:44px" aria-label="remover ${esc(i.nome)} da lista" title="remover da lista" onclick="CP.removerItem('${A(i.id)}')">🗑</button>
-    </div>${ui.editando===i.id?editorItem(i):""}`;};
+    </div>${opcoesHtml(i)}${ui.editando===i.id?editorItem(i):""}`;};
   return `<div class="card">${cardVR()}
       <div class="cp-prev">🧮 Estimativa desta lista: <b id="cpEstTotal">${F(pv.total)}</b>${pv.sem?` <span class="note" style="margin:0">(${pv.sem} item(ns) ainda sem preço conhecido)</span>`:""}
       <span class="note" style="margin:0" id="cpEstRef">${pv.ref?` (${CP.fmtNum(pv.ref,0)} com preço de hoje da busca)`:""}</span><span class="note cp-idade ambar" style="margin:0" id="cpEstVelhos">${pv.velhos?` ⚠ ${CP.fmtNum(pv.velhos,0)} ${pv.velhos===1?"item usa":"itens usam"} preço de nota com mais de 30 dias`:""}</span>${orcHtml(l,pv,r)}<div id="cpAutoBox">${autoLinha()}</div></div></div>
@@ -6131,17 +6156,20 @@ function telaLista(){
         <span class="note" style="margin:0">${pegos.length}/${its.length} pegos · <span class="cp-ao-vivo ${CP.estadoVivo().ok?"":"off"}" id="cpVivo">${esc(CP.estadoVivo().txt)}</span></span></div>
         <div class="row"><button class="btn" aria-label="Renomear a lista" onclick="CP.renomearLista()">✏️</button><button class="btn" onclick="CP.fecharLista()">✔ Fechar lista</button><button class="btn" onclick="CP.criarLista(true)">+ lista</button></div></div>
       <div class="cp-carrinho">🧺 <span id="cpCarrinhoTxt">${carrinhoHtml(l.id)}</span><input id="cpCarrinhoIn" type="text" inputmode="decimal" data-cpnum="2" value="${esc(ui.carrinho||"")}" aria-label="total que o caixa mostra até agora" placeholder="total no caixa até agora" oninput="CP.carrinhoDig(this.value)" style="flex:1;min-width:130px"></div>
+      <div class="cp-filtro" role="group" aria-label="O que mostrar na lista" style="display:flex;gap:6px;margin:8px 0 2px">
+        <button class="btn ${ui.mostrarPegos?"":"primary"}" style="flex:1" aria-pressed="${!ui.mostrarPegos}" onclick="CP.ui.mostrarPegos=false;CP.render()">🛒 Faltam ${pend.length}</button>
+        <button class="btn ${ui.mostrarPegos?"primary":""}" style="flex:1" aria-pressed="${!!ui.mostrarPegos}" onclick="CP.ui.mostrarPegos=true;CP.render()">📋 Todos ${its.length}</button></div>
+      <div class="cp-prog" role="progressbar" aria-label="itens pegos" aria-valuemin="0" aria-valuemax="${its.length}" aria-valuenow="${pegos.length}" style="height:8px;border-radius:4px;background:var(--border,#e2e8f0);overflow:hidden;margin:2px 0 6px"><div style="height:100%;width:${its.length?Math.round(pegos.length/its.length*100):0}%;background:#0f766e"></div></div>
+      ${its.length&&!pend.length&&!ui.mostrarPegos?`<div class="cp-aviso card" style="margin:8px 0" role="status">🎉 <b>Não falta nada!</b> ${pegos.length} ${pegos.length===1?"item pego":"itens pegos"}. <button class="btn cp-mini" onclick="CP.ui.mostrarPegos=true;CP.render()">Ver todos</button></div>`:""}
       <div class="cp-add"><input id="cpItemNome" list="cpProdutos" placeholder="adicionar item (ex.: arroz ou arroz/tio joão)" autocomplete="off" onkeydown="if(event.key==='Enter')CP.addItemTela()">
         <input id="cpItemQtd" type="text" inputmode="decimal" data-cpnum="q" value="1" aria-label="quantidade" style="width:70px">
         <select id="cpItemUn">${["un","kg","g","L","pct","cx","dz"].map(u=>`<option>${u}</option>`).join("")}</select>
         <select id="cpItemMerc" aria-label="mercado deste item (opcional)"><option value="">qualquer mercado</option>${CP.vivos("mercados").sort((a,b)=>String(a.apelido||a.nome).localeCompare(String(b.apelido||b.nome),"pt-BR")).map(m=>`<option value="${esc(m.id)}">${esc(m.apelido||m.nome)}</option>`).join("")}</select>
         <button class="btn primary" aria-label="adicionar à lista" onclick="CP.addItemTela()">+</button><button class="btn" title="Peguei algo que não estava na lista: entra já como pego" onclick="CP.addPegueiAMais()">✓ peguei a mais</button></div>
       <datalist id="cpProdutos">${CP.vivos("produtos").map(p=>`<option value="${esc(p.nome)}">`).join("")}</datalist>
-      ${!ui.mostrarPegos&&pegos.length?`<div class="cp-aviso card" style="margin:8px 0" role="status">✓ <b>${pegos.length} ${pegos.length===1?"item pego está escondido":"itens pegos estão escondidos"}</b> (o que você já pegou não aparece). <button class="btn cp-mini" onclick="CP.ui.mostrarPegos=true;CP.render()">Mostrar riscados</button></div>`:""}
       ${its.length?"":`<p class="note">Lista vazia. Adicione os itens acima${CP.sugestoesReposicao(l.id).length?" ou use as sugestões abaixo":""}.</p>`}
-      ${Object.entries(secoes).map(([s,xs])=>`<div class="cp-secao"><div class="flexbet"><span>${emoSec(s)} ${esc(s)}</span><button class="btn cp-mini" onclick="CP.euPego('${A(s)}')">🙋 eu pego</button></div>${xs.map(linha).join("")}</div>`).join("")}
-      <div class="row" style="margin-top:10px;justify-content:space-between"><label class="note" style="margin:0"><input type="checkbox" ${ui.mostrarPegos?"checked":""} style="accent-color:#0f766e" onchange="CP.ui.mostrarPegos=this.checked;CP.render()"> mostrar os já pegos (riscados)</label>
-        <span class="note" style="margin:0">você aparece como <b>${esc(eu)}</b> (<a href="#" onclick="CP.irAba('ajustes');return false">trocar</a>)</span></div>
+      ${Object.entries(secoes).map(([s,xs])=>`<div class="cp-secao"><div class="flexbet"><span>${emoSec(s)} ${esc(s)} <span class="note" style="margin:0">${(()=>{const t=its.filter(x=>(x.secao||"Outros")===s),f=t.filter(x=>x.estado==="pendente").length;return f?f+" faltam de "+t.length:"✓ tudo pego";})()}</span></span><button class="btn cp-mini" onclick="CP.euPego('${A(s)}')">🙋 eu pego</button></div>${xs.map(linha).join("")}</div>`).join("")}
+      <div class="row" style="margin-top:10px;justify-content:space-between"><span class="note" style="margin:0">você aparece como <b>${esc(eu)}</b> (<a href="#" onclick="CP.irAba('ajustes');return false">trocar</a>)</span></div>
     </div>
     ${blocoSugestoes(l.id)}
     <div class="cp-rodape"><button class="btn primary" style="flex:1" onclick="CP.finalizar()">🧾 Finalizar compra (ler a nota)</button></div>`;}
@@ -6154,15 +6182,27 @@ function editorItem(i){return `<div class="cp-editor">
   <select id="cpEdMerc" aria-label="mercado deste item"><option value="">qualquer mercado</option>${CP.vivos("mercados").sort((a,b)=>String(a.apelido||a.nome).localeCompare(String(b.apelido||b.nome),"pt-BR")).map(m=>`<option value="${esc(m.id)}" ${m.id===i.mercadoId?"selected":""}>${esc(m.apelido||m.nome)}</option>`).join("")}</select></div>
   ${i.precoRef?`<div class="note" style="margin:4px 0 0">💲 preço de referência: ${F(i.precoRef.p)} (${esc(i.precoRef.r)}, ${esc(dataBR(i.precoRef.d))})</div>`:""}
   <div class="row" style="margin-top:6px"><button class="btn primary" onclick="CP.salvarEdicao('${A(i.id)}')">Salvar</button>
-  <button class="btn" onclick="CP.estadoItem('${A(i.id)}','pendente')">↺ pendente</button>
+  <button class="btn" onclick="BP.abrirOpcoes('${A(i.id)}')">🔎 escolher o produto</button><button class="btn" onclick="CP.estadoItem('${A(i.id)}','pendente')">↺ pendente</button>
   <button class="btn" onclick="CP.estadoItem('${A(i.id)}','dispensado')">não precisa</button>
   <button class="btn danger" onclick="CP.removerItem('${A(i.id)}')">remover</button><button class="btn" onclick="CP.editar(null)">fechar</button></div></div>`;}
 // ---------- 💲 Preços de hoje: consulta os itens que faltam nos sites dos mercados (a lógica está em BP.precosHoje, 49) ----------
 // São só consultas: nada disto é gravado como compra nem entra no histórico de preços.
 const precosDaLista=lid=>{try{const R=typeof BP!=="undefined"&&BP.st&&BP.st.precosLista;return R&&R.listaId===lid?R:null;}catch(e){return null;}};
 // preço de hoje buscado sozinho ao adicionar o item (a oferta de menor preço por medida, ou da mesma embalagem que o nome pede)
-function autoPrecoHtml(i){try{const r=i.precoRef;if(i.estado!=="pendente"||!r||!r.k)return"";const dd=CP.dias(r.d,CP.hoje()),vel=dd>2;
-  return`<div class="note cp-preco-item cp-preco-auto" style="margin:0">💲 ${vel?"preço antigo":"mais barato"}: <b>${esc(r.r)} ${F(r.p)}</b>${r.m?" ("+esc(r.m)+")":""} <span class="cp-idade ${vel?(dd>30?"cinza":"ambar"):""}">· ${dd<=0?"consultado hoje":dd===1?"consultado ontem":"consultado há "+dd+" dias ("+esc(dataBR(r.d))+")"}${vel?" — pode ter mudado":""}</span>${vel?` <button class="btn cp-mini" onclick="try{BP.autoPreco(CP.ui.lista)}catch(e){}">↻ atualizar</button>`:""}</div>`;}catch(e){return"";}}
+function autoPrecoHtml(i){try{const r=i.precoRef;if(i.estado!=="pendente"||!r||!r.k)return"";const dd=CP.dias(r.d,CP.hoje()),vel=dd>2&&!r.f;
+  const base=r.n?` <span class="cp-base">· ${r.f?"✔ você escolheu: ":"baseado em: "}<b>${esc(r.n)}</b></span>`:"";
+  const dica=!r.f&&r.v>=2?` <span class="pill" style="background:var(--pillAmber,#fef3c7)">⚠ ${CP.fmtNum(r.v,0)} tamanhos diferentes: confira</span>`:"";
+  return`<div class="note cp-preco-item cp-preco-auto" style="margin:0">💲 ${r.f?"fixado":vel?"preço antigo":"mais barato"}: <b>${esc(r.r)} ${F(r.p)}</b>${r.m?" ("+esc(r.m)+")":""}${base}${dica} <span class="cp-idade ${vel?(dd>30?"cinza":"ambar"):""}">· ${dd<=0?"consultado hoje":dd===1?"consultado ontem":"consultado há "+dd+" dias ("+esc(dataBR(r.d))+")"}${vel?" — pode ter mudado":""}</span>
+    <button class="btn cp-mini" aria-label="escolher o produto de ${esc(i.nome)}" onclick="BP.abrirOpcoes('${A(i.id)}')">🔎 ${r.f?"trocar":"escolher o produto"}</button>${vel?` <button class="btn cp-mini" onclick="try{BP.autoPreco(CP.ui.lista)}catch(e){}">↻ atualizar</button>`:""}</div>`;}catch(e){return"";}}
+// lista de opções do item: do mais barato ao mais caro, por tamanho de embalagem
+function opcoesHtml(i){const op=typeof BP!=="undefined"&&BP.auto&&BP.auto.opc;if(!op||op.id!==i.id)return"";
+  if(op.carregando)return`<div class="cp-editor" role="status">⏳ Procurando “${esc(i.nome)}” nos mercados…</div>`;
+  if(op.sem)return`<div class="cp-editor"><p class="note" style="margin:0">Não achei produtos para “${esc(i.nome)}” agora.</p><button class="btn cp-mini" onclick="BP.fecharOpcoes()">fechar</button></div>`;
+  const tams=BP.embalagens(op.ofs).sort((a,b)=>b.n-a.n||a.q-b.q),vis=BP.opcoesVisiveis(op);
+  return`<div class="cp-editor" id="cpOpcoes" role="group" aria-label="Opções de produto para ${esc(i.nome)}"><div class="flexbet"><b>Qual ${esc(i.nome)}?</b><button class="btn cp-mini" aria-label="fechar as opções" onclick="BP.fecharOpcoes()">✕</button></div>
+    <p class="note" style="margin:2px 0 4px">Do mais barato ao mais caro. Escolha o tamanho e toque no produto: ele fica fixado neste item e vale para os próximos iguais.</p>
+    ${tams.length>1?`<div class="bp-filtros" role="group" aria-label="Tamanho">${tams.map(t=>`<button class="bp-chip ${op.chave===t.chave?"on":""}" aria-pressed="${op.chave===t.chave}" onclick="BP.opcaoTamanho('${A(t.chave)}')">${esc(t.rot)} (${CP.fmtNum(t.n,0)})</button>`).join("")}<button class="bp-chip ${op.chave===""?"on":""}" aria-pressed="${op.chave===""}" onclick="BP.opcaoTamanho('')">todos</button></div>`:""}
+    ${vis.map((o,n)=>`<button class="btn" style="width:100%;text-align:left;margin-top:4px;display:block" onclick="BP.usarOpcao(${n})"><b>${F(o.preco)}</b> · ${esc(o.rede)}${o.porBase?" · "+F(o.porBase)+"/"+esc(o.base):""}<br><span class="note" style="margin:0">${esc(o.nome)}${o.emb?" · "+esc(o.emb.rotPack||o.emb.rot):""}</span></button>`).join("")||'<p class="note">Nenhum produto neste tamanho.</p>'}</div>`;}
 const autoLinha=()=>{try{const a=BP.auto;if(!a)return"";if(a.estado==="buscando")return`<div class="note" role="status" id="cpAutoMsg" style="margin:4px 0 0">⏳ Buscando os preços de hoje (${CP.fmtNum(a.n,0)} ${a.n===1?"item":"itens"})…</div>`;
   return a.msg?`<div class="note" role="status" id="cpAutoMsg" style="margin:4px 0 0">ℹ️ ${esc(a.msg)}</div>`:"";}catch(e){return"";}};
 CP.autoPrecoHtml=autoPrecoHtml;CP.autoLinha=autoLinha;
@@ -6306,7 +6346,7 @@ function telaConferir(){
       <button class="btn primary" style="margin-top:6px" onclick="CP.lerColado()">Ler</button>`:""}
     ${CP.temIntermediario()?"":`<p class="note">ℹ️ Sem o intermediário configurado (Ajustes), o QR traz mercado e data; para os itens, toque em "abrir a nota", copie o texto da página e cole aqui.</p>`}
     <div class="row" style="margin-top:10px"><button class="btn" onclick="CP.cancelarConf()">cancelar</button></div></div>`;
-  const rc=rasc,an=CP.analisar(rc),its=rc.listaId?CP.itensDa(rc.listaId).filter(i=>i.estado!=="dispensado"&&i.estado!=="faltou"):[];
+  const rc=rasc,an=CP.analisar(rc),its=rc.listaId?CP.itensParaNota(rc.listaId).filter(i=>i.estado!=="faltou"):[];
   const mercados=CP.vivos("mercados").sort((a,b)=>String(a.apelido||a.nome).localeCompare(String(b.apelido||b.nome),"pt-BR"));
   const mid=rc.mercadoId||(rc.mercado&&rc.mercado.cnpj?CP.idMercadoCnpj(rc.mercado.cnpj):"");
   const novoMerc=rc.mercado&&rc.mercado.cnpj&&!CP.por("mercados",mid);
@@ -6325,13 +6365,14 @@ function telaConferir(){
       <ol style="margin:4px 0 8px;padding-left:20px"><li>Toque em <b>Abrir a nota</b> (abre a página da Sefaz).</li><li>Selecione tudo e copie.</li><li>Volte aqui e toque em <b>Colar o que copiei</b>.</li></ol>
       <div class="row"><a class="btn" href="${esc(rc.link)}" target="_blank" rel="noopener noreferrer">🧾 Abrir a nota</a><button class="btn primary" id="cpColarCopiado" onclick="CP.colarCopiado()">📋 Colar o que copiei</button></div></div>`:""}
   </div>
+  <div id="cpPassou">${passouHtml(rc,an)}</div>
   <div class="card"><h3>Itens ${rc.origem==="nfce"?"da nota":"comprados"} (${rc.linhas.length})</h3>
     ${rc.linhas.map((ln,k)=>`<div class="cp-linha ${ln.itemId?"":"extra"}">
       <div class="cp-ldesc"><b>${esc(ln.desc)}</b>${ln.itemId?(ln.conf<.8?' <span class="pill">confira</span>':' <span class="pill teal">da lista</span>'):' <span class="pill rose">a mais</span>'}</div>
       <div class="row">${rc.origem==="nfce"?`<span class="note" style="margin:0">${esc(fmtQtd(ln.qtd))} ${esc(ln.un)} × ${F(ln.vUnit)} = <b>${F(ln.vTotal)}</b></span>`:
         `<input type="text" inputmode="decimal" data-cpnum="q" value="${esc(qtdTxt(ln.qtd))}" aria-label="quantidade de ${esc(ln.desc)}" style="width:70px" oninput="CP.rcDig(${k},'qtd',this.value)"> × <input type="text" inputmode="decimal" data-cpnum="2" value="${ln.vUnit>0?esc(CP.fmtNum(ln.vUnit,2)):""}" aria-label="preço de ${esc(ln.desc)}" placeholder="preço" ${rc.origem!=="nfce"&&!(+ln.vUnit>0)?'aria-invalid="true"':""} class="${rc.origem!=="nfce"&&!(+ln.vUnit>0)?"sem-preco":""}" oninput="CP.rcDig(${k},'vUnit',this.value,this)"> = <b id="cpLT${k}">${F(ln.vTotal)}</b><button class="btn cp-mini" onclick="CP.rcTirar(${k})">✕</button>`}</div>
       <select class="cp-sel" aria-label="item da lista para ${esc(ln.desc)}" onchange="CP.rcLinha(${k},'itemId',this.value||null)">${opItem(ln.itemId)}</select>
-      ${ln.itemId?"":`<select class="cp-sel" aria-label="o que fazer com ${esc(ln.desc)}, que não estava na lista" onchange="CP.rcDestino(${k},this.value)">${(CP.DESTINOS_EXTRA||["so-compra"]).map(d=>`<option value="${d}" ${(CP.destinoExtra?CP.destinoExtra(ln):"so-compra")===d?"selected":""}>${DESTINO_TXT[d]||d}</option>`).join("")}</select>`}</div>`).join("")||'<p class="note">Nenhum item ainda.</p>'}
+      ${ln.itemId?"":ligarHtml(rc,k)}${ln.itemId?"":`<select class="cp-sel" aria-label="o que fazer com ${esc(ln.desc)}, que não estava na lista" onchange="CP.rcDestino(${k},this.value)">${(CP.DESTINOS_EXTRA||["so-compra"]).map(d=>`<option value="${d}" ${(CP.destinoExtra?CP.destinoExtra(ln):"so-compra")===d?"selected":""}>${DESTINO_TXT[d]||d}</option>`).join("")}</select>`}</div>`).join("")||'<p class="note">Nenhum item ainda.</p>'}
     ${rc.origem!=="nfce"?`<div class="row" style="margin-top:8px"><input id="cpExDesc" placeholder="item a mais" list="cpProdutos2"><input id="cpExQtd" type="text" inputmode="decimal" data-cpnum="q" value="1" aria-label="quantidade" style="width:70px"><input id="cpExV" type="text" inputmode="decimal" data-cpnum="2" aria-label="preço" placeholder="preço"><button class="btn" onclick="CP.rcExtra()">+ adicionar</button></div>
       <datalist id="cpProdutos2">${CP.vivos("produtos").map(p=>`<option value="${esc(p.nome)}">`).join("")}</datalist>`:""}
   </div>
@@ -6341,7 +6382,7 @@ function telaConferir(){
       <select class="cp-sel" onchange="CP.rcFalta('${A(i.id)}',this.value)">
         <option value="faltou" ${e==="faltou"?"selected":""}>ficou faltando → vai para a próxima lista</option>
         <option value="outro" ${e==="outro"?"selected":""}>peguei em outro mercado</option>
-        <option value="pego" ${e==="pego"?"selected":""}>peguei (está na nota com outro nome)</option>
+        <option value="pego" ${e==="pego"?"selected":""}>peguei — vem em outra nota (ou está com outro nome); continua “pego”</option>
         <option value="dispensado" ${e==="dispensado"?"selected":""}>não precisava mais</option></select>
       ${e==="outro"?`<div class="row" style="margin-top:4px"><input placeholder="qual mercado" value="${esc(o.mercado||"")}" onchange="CP.rcOutro('${A(i.id)}','mercado',this.value)"><input type="text" inputmode="decimal" data-cpnum="2" aria-label="valor pago em outro mercado" placeholder="valor" value="${o.valor>0?esc(CP.fmtNum(o.valor,2)):""}" oninput="CP.rcOutro('${A(i.id)}','valor',CP.numBR(this.value))"></div>`:""}</div>`;}).join("")}</div>`:""}
   <div class="card"><h3>🧮 Fechamento do caixa</h3><p class="note" style="margin-top:0">Confira os três números: o que a <b>nota</b> diz, o que o <b>mercado</b> cobrou (digite o total do caixa ou da maquininha) e a soma do <b>app</b>.</p>
@@ -6372,11 +6413,26 @@ function vaNumCartoes(rc){let cs=[];try{cs=CP.cartoesVR();}catch(e){}
 const vaDe=(rc,an)=>rc.pagamento==="va"?an.total:rc.pagamento==="misto"?(+rc.valorVA||0):0;
 const semPreco=rc=>rc.linhas.filter(l=>!(+l.vUnit>0)&&!(+l.vTotal>0)).length;
 function resumoA(an){return `<tr><td>Soma dos itens</td><td class="n">${F(an.soma)}</td></tr>`;}
-function resumoB(rc,an){const sp=rc.origem!=="nfce"?semPreco(rc):0;
+function resumoB(rc,an){const sp=rc.origem!=="nfce"?semPreco(rc):0,sg=v=>(v>0?"+":v<0?"−":"")+F(Math.abs(v));
   return `${sp?`<tr><td colspan="2" class="rose"><b>⚠ ${sp} ${sp===1?"item sem preço":"itens sem preço"}</b> (vai entrar como R$ 0,00)</td></tr>`:""}
       ${Math.abs(an.difSoma)>=.01?`<tr><td>${an.difSoma<0?"Descontos":"Diferença"}</td><td class="n ${an.difSoma<0?"teal":"rose"}">${F(an.difSoma)}</td></tr>`:""}
       ${an.extras.length?`<tr><td>A mais (${an.extras.length} item(ns) fora da lista)</td><td class="n rose">${F(an.somaExtras)}</td></tr>`:""}
-      ${an.previsto?`<tr><td>Previsto pela lista (seus preços)</td><td class="n">${F(an.previsto)}</td></tr><tr><td><b>${an.passou>0?"Passou do previsto":"Ficou abaixo do previsto"}</b></td><td class="n ${an.passou>0?"rose":"teal"}"><b>${F(Math.abs(an.passou))}</b></td></tr>`:""}`;}
+      ${an.previsto?`<tr><td>Previsto pela lista (seus preços)</td><td class="n">${F(an.previsto)}</td></tr>
+        <tr><td class="note" style="margin:0">↳ preço dos itens da lista: previsto ${F(an.prevCasados)}, pago ${F(an.pagoCasados)}</td><td class="n ${an.difPreco>0?"rose":"teal"}">${sg(an.difPreco)}</td></tr>
+        ${an.semPrevN?`<tr><td class="note" style="margin:0">↳ ${an.semPrevN} item(ns) da lista sem preço previsto</td><td class="n rose">${sg(an.semPrevPago)}</td></tr>`:""}
+        ${an.extras.length?`<tr><td class="note" style="margin:0">↳ itens a mais (fora da lista)</td><td class="n rose">${sg(an.somaExtras)}</td></tr>`:""}
+        ${an.naoAchados.length?`<tr><td class="note" style="margin:0">↳ ${an.naoAchados.length} item(ns) da lista que não vieram nesta nota${an.naoSem?" ("+an.naoSem+" sem previsão)":""}</td><td class="n teal">${sg(-an.prevNao)}</td></tr>`:""}
+        <tr><td><b>${an.passou>0?"Passou do previsto":"Ficou abaixo do previsto"}</b></td><td class="n ${an.passou>0?"rose":"teal"}"><b>${F(Math.abs(an.passou))}</b></td></tr>`:""}`;}
+// manchete clara no topo: previsto × nota × diferença, em frase
+function passouHtml(rc,an){if(!(an.previsto>0))return rc.listaId?`<div class="card"><p class="note" style="margin:0">ℹ️ A lista ainda não tem preços previstos para comparar. Depois desta compra, os preços ficam guardados.</p></div>`:"";
+  const ab=an.passou>0,pct=an.passouPct!=null?" ("+(ab?"+":"")+CP.fmtNum(an.passouPct,1)+"%)":"",cor=ab?"rose":"teal";
+  const parte=[];if(Math.abs(an.difPreco)>=.01)parte.push((an.difPreco>0?"itens da lista mais caros: ":"itens da lista mais baratos: ")+F(Math.abs(an.difPreco)));
+  if(an.extras.length)parte.push(an.extras.length+" item(ns) fora da lista: "+F(an.somaExtras));if(an.naoAchados.length)parte.push(an.naoAchados.length+" da lista não vieram: −"+F(an.prevNao));
+  return `<div class="card cp-passou" role="status" style="border-color:var(--${ab?"rose":"teal"},#999)"><b>📊 Você previu ${F(an.previsto)} para ${CP.fmtNum(rc.linhas.filter(l=>l.itemId).length+an.naoAchados.length,0)} item(ns) da lista; a nota deu ${F(an.total)}.</b>
+    <div class="${cor}" style="margin-top:4px"><b>${ab?"Passou "+F(an.passou):an.passou<0?"Ficou "+F(-an.passou)+" abaixo":"Bateu certinho"}${pct}</b></div>
+    ${parte.length?`<p class="note" style="margin:4px 0 0">Por quê: ${esc(parte.join(" · "))}.</p>`:""}
+    ${an.extras.length&&an.naoAchados.length?`<p class="note" style="margin:4px 0 0">⚠ ${an.extras.length} linha(s) da nota ficaram “a mais” e ${an.naoAchados.length} item(ns) da lista ficaram sem nota. Pode ser o mesmo produto com nome diferente: use “ligar” na linha, ou escolha o item da lista no seletor dela.</p>`:""}</div>`;}
+function ligarHtml(rc,k){let it=null;try{it=CP.sugestaoLigar(rc,k);}catch(e){}return it?`<button class="btn cp-mini" aria-label="ligar ${esc(rc.linhas[k].desc)} ao item ${esc(it.nome)} da lista" onclick="CP.rcLinha(${k},'itemId','${A(it.id)}')">🔗 é “${esc(it.nome)}” da lista?</button>`:"";}
 CP.rasc=()=>rasc;
 CP.rc=function(k,v){if(!rasc)return;rasc[k]=v;gravarRasc();CP.render();};
 // Digitar preço/quantidade/total NÃO redesenha a tela (antes, sair do campo redesenhava e o 1º toque em "Salvar compra" se perdia).
@@ -6385,7 +6441,7 @@ let tRasc=null;
 function gravarRascLogo(){clearTimeout(tRasc);tRasc=setTimeout(gravarRasc,300);}
 function atualizarTotais(){if(!rasc||rasc.etapa==="fonte")return;
   rasc.linhas.forEach((l,k)=>{const e=$("cpLT"+k);if(e)e.textContent=F(l.vTotal);});
-  const an=CP.analisar(rasc);const ta=$("cpResA"),tb=$("cpResB"),ti=$("cpTotalIn");if(ta)ta.innerHTML=resumoA(an);if(tb)tb.innerHTML=resumoB(rasc,an);if(ti&&ti.placeholder!==undefined)ti.placeholder=CP.fmtNum(an.soma,2);
+  const an=CP.analisar(rasc);const ta=$("cpResA"),tb=$("cpResB"),ti=$("cpTotalIn");if(ta)ta.innerHTML=resumoA(an);if(tb)tb.innerHTML=resumoB(rasc,an);const tp=$("cpPassou");if(tp)tp.innerHTML=passouHtml(rasc,an);if(ti&&ti.placeholder!==undefined)ti.placeholder=CP.fmtNum(an.soma,2);
   const v=$("cpResVA");if(v){v.innerHTML=cardVR(vaDe(rasc,an),rasc.cartaoId,rasc.data);}
   const cx=$("cpCaixa");if(cx)cx.innerHTML=caixaHtml(rasc);}
 CP.rcDig=function(i,k,txt,el){const l=rasc&&rasc.linhas[i];if(!l)return;l[k]=CP.numBR(txt);if(el&&el.classList&&k==="vUnit"){el.classList.toggle("sem-preco",!(+l.vUnit>0));if(+l.vUnit>0)el.removeAttribute("aria-invalid");else el.setAttribute("aria-invalid","true");}l.vTotal=CP.r2((+l.qtd||0)*(+l.vUnit||0));gravarRascLogo();atualizarTotais();};
@@ -6412,7 +6468,7 @@ CP.confirmarCompra=function(){if(!rasc)return;
   if(!rasc.mercadoId&&!(rasc.mercado&&(rasc.mercado.cnpj||rasc.mercado.nome))&&!confirm("Salvar sem dizer o mercado? (o histórico por mercado fica sem esta compra)"))return;
   try{const r=CP.salvarCompra(rasc);const ym=CP.ymDe(r.compra.data),res=CP.resumoMes(ym);
     rasc=null;gravarRasc();ui.colar=false;ui.aba="historico";ui.mes=ym;CP.render();
-    toast(`✔ Compra salva: <b>${F(CP.totalCompra(r.compra))}</b>`+(res.vaSaldo!=null?`<br>💳 VA restante em ${lblMes(ym)}: <b class="${res.vaSaldo>=0?"teal":"rose"}">${F(res.vaSaldo)}</b>`:"")+(r.analise.extras.length?`<br>➕ a mais: ${F(r.analise.somaExtras)}`:"")+(r.faltou?`<br>⚠️ ${r.faltou} item(ns) faltaram → próxima lista`:""));
+    toast(`✔ Compra salva: <b>${F(CP.totalCompra(r.compra))}</b>`+(res.vaSaldo!=null?`<br>💳 VA restante em ${lblMes(ym)}: <b class="${res.vaSaldo>=0?"teal":"rose"}">${F(res.vaSaldo)}</b>`:"")+(r.analise.extras.length?`<br>➕ a mais: ${F(r.analise.somaExtras)}`:"")+(r.faltou?`<br>⚠️ ${r.faltou} item(ns) faltaram → próxima lista`:"")+(r.aguardandoNota?`<br>🧾 A lista continua aberta: ${r.aguardandoNota} item(ns) marcado(s) como pego esperam outra nota. Toque em Finalizar compra para lançar a próxima, ou em ✔ Fechar lista.`:""));
   }catch(e){alert(e.message);}};
 // QR → link/chave → itens (pelo intermediário) ou só o cabeçalho
 async function processarNota(texto){
@@ -7329,15 +7385,41 @@ BP.melhorDoItem=function(it,ofertas){const ok=(ofertas||[]).filter(o=>marcaOk(it
 // ---------- preço de hoje AUTOMÁTICO na Lista (ao adicionar itens): só consulta, nada vira compra ----------
 // Escolhe a oferta para o item: se o nome traz a embalagem (350 ml, 1 kg) e há oferta igual, vale a igual; senão a de menor preço por medida.
 // Devolve {o,rede,unit,medida}: unit = preço de UMA unidade (lata/pacote) ou, para item em kg/L, o preço por kg/L; medida = o que foi usado ("350 ml", "por kg").
-BP.melhorAuto=function(it,ofertas){const ok=(ofertas||[]).filter(o=>o&&o.preco>0&&marcaOk(it,o));if(!ok.length)return null;
-  const un=String(it.un||"un").toLowerCase(),kgL=/^(kg|g|l|lt|ml)$/.test(un),pedido=CP.embalagem(it.nome);
+// preço "por unidade de conta" de UMA oferta, no mesmo critério do preço automático
+const unitDe=(it,o)=>{const un=String(it.un||"un").toLowerCase(),kgL=/^(kg|g|l|lt|ml)$/.test(un);
+  if(kgL){if(o.porBase&&o.base)return{unit:o.porBase,medida:"por "+o.base};return{unit:o.preco,medida:o.emb?o.emb.rotPack:""};}
+  return{unit:precoUn(o),medida:o.emb?o.emb.rot:""};};
+// só produtos que realmente são o que se pediu: o nome começa pela 1ª palavra do pedido quando há vários assim (tira "tempero de feijão" de "feijão")
+const relevantes=(it,ofs)=>{const w=CP.norm(consultaDoItem(it.nome)).split(" ").filter(x=>x.length>=3)[0];if(!w)return ofs;
+  const ini=ofs.filter(o=>CP.norm(o.nome).split(" ")[0]===w||CP.norm(o.nome).startsWith(w));return ini.length>=2?ini:ofs;};
+BP.melhorAuto=function(it,ofertas){let ok=(ofertas||[]).filter(o=>o&&o.preco>0&&marcaOk(it,o));if(!ok.length)return null;ok=relevantes(it,ok);
+  const un=String(it.un||"un").toLowerCase(),kgL=/^(kg|g|l|lt|ml)$/.test(un),pref=CP.embPrefDe?CP.embPrefDe(it):null,pedido=CP.embalagem(it.nome)||(pref?{chave:pref.chave}:null);
   const iguais=pedido?ok.filter(o=>o.emb&&o.emb.chave===pedido.chave):[];
-  const pool=iguais.length?iguais:ok;const comMedida=pool.filter(o=>o.porBase);
+  // sem tamanho pedido: usa o tamanho mais comum entre as ofertas (evita pegar um sachê de 60 g ou um fardo de 5 kg só por ser "mais barato por kg")
+  const dom=!iguais.length&&!pedido?BP.embDominante(ok):"",doms=dom?ok.filter(o=>o.emb&&o.emb.chave===dom):[];
+  const pool=iguais.length?iguais:doms.length>=2?doms:ok;const comMedida=pool.filter(o=>o.porBase);
   const ord=(l,f)=>l.slice().sort((a,b)=>f(a)-f(b)||a.preco-b.preco)[0];
-  let o,unit,medida="";
-  if(kgL){o=ord(comMedida.length?comMedida:pool,x=>x.porBase||1e9);if(o.porBase&&o.base){unit=o.porBase;medida="por "+o.base;}else{unit=o.preco;medida=o.emb?o.emb.rotPack:"";}}
-  else{o=iguais.length?ord(iguais,precoUn):ord(comMedida.length?comMedida:pool,x=>x.porBase||1e9);unit=precoUn(o);medida=o.emb?o.emb.rot:"";}
-  return{o,rede:o.rede,unit:CP.r2(unit),medida};};
+  let o;
+  if(kgL)o=ord(comMedida.length?comMedida:pool,x=>x.porBase||1e9);
+  else o=iguais.length||doms.length>=2?ord(pool,precoUn):ord(comMedida.length?comMedida:pool,x=>x.porBase||1e9);
+  const u=unitDe(it,o);
+  return{o,rede:o.rede,unit:CP.r2(u.unit),medida:u.medida,nEmb:BP.embalagens(ok).length};};
+// ---------- escolher o produto (a lista de opções do item): do mais barato ao mais caro, por tamanho ----------
+BP.abrirOpcoes=async function(id){const it=CP.por("itens",id);if(!it)return;if(!CP.temIntermediario()){auto.msg="Sem o intermediário não dá para listar os produtos dos sites (Lista → Ajustes).";CP.render();return;}
+  auto.opc={id,carregando:true,ofs:[],chave:""};CP.render();
+  let ofs=[];try{const c=consultaDoItem(it.nome),redes=Object.keys(sitesAtivos());const rs=await Promise.all(redes.map(r=>buscarSite(r,c,TTL_LISTA).catch(()=>[])));ofs=[].concat(...rs).filter(o=>o&&o.preco>0&&marcaOk(it,o));ofs=relevantes(it,ofs);}catch(e){}
+  if(!auto.opc||auto.opc.id!==id)return;
+  const pref=CP.embPrefDe(it),ped=CP.embalagem(it.nome)||(pref?{chave:pref.chave}:null);
+  auto.opc={id,carregando:false,ofs,sem:!ofs.length,chave:ped?ped.chave:BP.embDominante(ofs)};CP.render();};
+BP.opcaoTamanho=function(ch){if(auto.opc){auto.opc.chave=String(ch||"");CP.render();}};
+BP.fecharOpcoes=function(){auto.opc=null;CP.render();};
+BP.opcoesVisiveis=function(op){if(!op||!op.ofs)return[];const l=op.chave?op.ofs.filter(o=>o.emb&&o.emb.chave===op.chave):op.ofs;
+  return l.slice().sort((a,b)=>(a.porBase||1e9)-(b.porBase||1e9)||a.preco-b.preco).slice(0,10);};
+BP.usarOpcao=function(n){const op=auto.opc;if(!op)return;const it=CP.por("itens",op.id),o=BP.opcoesVisiveis(op)[n];if(!it||!o)return;
+  const u=unitDe(it,o);if(!CP.definirPrecoRef(it.id,u.unit,o.rede,u.medida,chaveAuto(it),{n:o.nome,e:o.emb?o.emb.rotPack:"",f:1}))return;
+  if(o.emb&&it.produtoId)CP.definirEmbPref(it.produtoId,{chave:o.emb.chave,rot:o.emb.rotPack||o.emb.rot});
+  // os outros itens da lista do mesmo produto (pendentes) passam a usar o mesmo tamanho na próxima busca automática
+  auto.opc=null;CP.gravar();CP.render();};
 const auto={t:0,fila:new Set(),rodando:false,estado:"",msg:"",n:0,feito:{}};BP.auto=auto;
 const chaveAuto=i=>(CP.norm(consultaDoItem(i.nome))+"|"+(i.un||"un")).slice(0,60);
 // atualiza SÓ os textos do preço (item, estimativa, aviso): a Lista não é redesenhada, então o teclado e o que a pessoa digita ficam como estão
@@ -7364,6 +7446,7 @@ BP.autoAgora=async function(){
       const its=CP.itensDa(lid).filter(i=>i.estado==="pendente"&&!i.mercadoId);
       if(its.length>MAX_ITENS)auto.msg="A busca automática de preços olha só os "+MAX_ITENS+" primeiros itens da lista.";
       its.slice(0,MAX_ITENS).forEach(i=>{const k=chaveAuto(i);
+        if(i.precoRef&&i.precoRef.f)return; // o usuário fixou um produto: não troca sozinho
         if(i.precoRef&&i.precoRef.k===k&&i.precoRef.d===CP.hoje())return; // o item não mudou e já tem o preço de hoje: nenhum pedido
         if(auto.feito[i.id+"|"+k]>Date.now()-TTL_LISTA)return;pend.push({id:i.id,k,c:consultaDoItem(i.nome)});});});
     if(!pend.length)return;
@@ -7376,7 +7459,7 @@ BP.autoAgora=async function(){
     let gravou=0;
     pend.forEach(x=>{const it=CP.por("itens",x.id);if(!it||it.estado!=="pendente"||it.mercadoId)return;
       if(erros<rs.length)auto.feito[x.id+"|"+x.k]=Date.now(); // se TODOS falharam, tenta de novo na próxima vez
-      const b=BP.melhorAuto(it,ofs[x.c]||[]);if(b&&CP.definirPrecoRef(it.id,b.unit,b.rede,b.medida,x.k)){gravou++;feitos.push(it.id);}});
+      const b=BP.melhorAuto(it,ofs[x.c]||[]);if(b&&CP.definirPrecoRef(it.id,b.unit,b.rede,b.medida,x.k,{n:b.o.nome,e:b.o.emb?b.o.emb.rotPack:"",v:CP.embalagem(it.nome)||CP.embPrefDe(it)?0:b.nEmb})){gravou++;feitos.push(it.id);}});
     if(gravou)CP.gravar();
     if(rs.length&&erros===rs.length)auto.msg="Não consegui buscar os preços de hoje agora ("+ultErro+"). Tento de novo quando você adicionar outro item.";
   }catch(e){auto.msg="Não consegui buscar os preços de hoje agora.";}
@@ -7548,6 +7631,7 @@ function resultadosHtml(){const r=st.res;if(!r||st.modo!=="produto")return"";con
       ${r.semIntermediario?`<p class="note" style="margin-top:0">ℹ️ Só o seu histórico: para os preços de hoje nos sites (${Object.keys(SA).map(esc).join(", ")}), configure o intermediário em Lista de compras → Ajustes.</p>`:""}
       ${!vis.length&&r.total&&st.filtro==="hoje"?`<p class="note">Nenhum site mostrou preço agora. Veja a situação de cada mercado abaixo ou toque em “melhor no geral” para ver o seu histórico.</p>`:""}
       ${!vis.length&&r.total&&esc0&&st.filtro!=="hoje"?`<p class="note">Só há preços antigos para este produto. Marque “incluir preços antigos” para vê-los.</p>`:""}
+      ${vis.some(o=>o.fonte==="site")?`<p class="note" id="bpEstoque" style="margin-top:0">🏬 Os sites informam o preço do catálogo geral, mas <b>não dizem se tem na sua loja</b>. Ao tocar em “ver no site”, o produto pode aparecer <b>indisponível</b> ou com outro preço: confirme lá antes de ir.</p>`:""}
       ${vis.slice(0,15).map(ofertaHtml).join("")}${vis.length>15?`<p class="note">Mostrando as 15 primeiras de ${CP.fmtNum(vis.length,0)}. Seja mais específico (marca, tamanho) para refinar.</p>`:""}
       ${fontesHtml(r.fontes,true)}`;}
 BP.incluirAntigos=function(v){st.incluirAntigos=!!v;BP.reordenar();};
@@ -7556,7 +7640,7 @@ const ofertaHtml=o=>{const f=BP.frescor(o),cor=f.cls==="ambar"?"color:#b45309":f
      <div class="bp-info"><div>${(o.selo||[]).map(s=>`<span class="pill teal">${esc(s)}</span>`).join(" ")}</div><b>${esc(o.nome)}</b>${o.emb?` <span class="pill">${esc(o.emb.rotPack)}</span>`:""}
        <div class="note bp-fresco" style="margin:0;${cor}"><span aria-hidden="true">${f.ic}</span> ${o.fonte==="site"?"site "+esc(o.rede)+" · ":"sua nota · "+esc(o.loja||"")+" · "}${esc(f.txt)}${o.loja&&o.fonte==="site"?" · loja: "+esc(o.loja)+(o.lojaEnd?" ("+esc(o.lojaEnd)+")":""):""}${o.atacado?` · atacado: ${F(o.atacado.preco)} cada a partir de ${CP.fmtNum(o.atacado.min,0)} un.`:""}${o.dist!=null?` · ${km(o.dist)}`:""}</div>
        <div class="note" style="margin:0">${medidaHtml(o)}${o.desloc?(o.porBase?" · ":"")+"com deslocamento: <b>"+F(o.custo)+"</b>":""}${o.semDesloc==="pos"?`<span style="color:#b45309">${o.desloc||o.porBase?" · ":""}${esc(BP.avisoSemDesloc(o.semDesloc))}</span>`:""}</div>
-       <div class="row" style="margin-top:2px">${o.link?lk(o.link,"ver no site"):""}${o.lojaLat!=null?lk(mapaUrl(o.lojaLat,o.lojaLon),"mapa da loja"):""}</div></div>
+       <div class="row" style="margin-top:2px">${o.link?lk(o.link,"ver no site (confira o estoque)"):""}${o.lojaLat!=null?lk(mapaUrl(o.lojaLat,o.lojaLon),"mapa da loja"):""}</div></div>
      <div class="bp-preco">${o.de?`<s class="note" style="margin:0">${F(o.de)}</s>`:""}<b>${F(o.preco)}</b>${o.de?`<span class="pill rose">-${CP.fmtNum(Math.round((1-o.preco/o.de)*100),0)}%</span>`:""}</div></div>`;};
 function passo3Html(){if(st.modo!=="produto"||!st.res)return"";
   return`<div class="card bp-passo" id="bpPasso3"><h2 class="bp-h" id="bpResTit" tabindex="-1"><span class="bp-n">3 de 3</span>Compare os resultados</h2>
