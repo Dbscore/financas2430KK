@@ -4039,7 +4039,7 @@ const FB_DOC="casas/principal";
 // Versão do app/formato. Vai no documento da nuvem e as REGRAS do Firestore exigem v >= esta versão
 // para gravar: apps antigos (ainda abertos em algum aparelho) não conseguem mais sobrescrever os
 // dados. Se a nuvem tiver uma versão MAIOR que a deste app, ele para de gravar e pede para recarregar.
-const APP_VERSAO_TXT="2026.12.23-4";
+const APP_VERSAO_TXT="2026.12.23-5";
 // número inteiro da versão, tirado do texto: "2026.10.02-9" → 2026100209 (sobe a cada publicação)
 const APP_VERSAO=(t=>{const m=t.match(/^(\d{4})\.(\d{2})\.(\d{2})-(\d+)$/);return m?+(m[1]+m[2]+m[3]+m[4].padStart(2,"0")):0;})(APP_VERSAO_TXT);
 marcarVersaoLocal();
@@ -5857,12 +5857,14 @@ CP.analisar=function(rc){const its=rc.listaId?CP.itensParaNota(rc.listaId).filte
   const total=CP.r2(+rc.total||soma);
   // previsto = só o que ainda espera nota (uma lista pode ter várias notas); explicação em partes: total = previsto ± preço dos itens da lista + a mais − o que não veio + descontos
   let previsto=0,prevCasados=0,pagoCasados=0,semPrevN=0,semPrevPago=0,prevNao=0,naoSem=0;
-  its.forEach(i=>{const e=CP.estimativaItem(i);if(e!=null)previsto+=e;});
-  rc.linhas.forEach(l=>{if(!l.itemId)return;const it=its.find(x=>x.id===l.itemId),e=it?CP.estimativaItem(it):null;if(e==null){semPrevN++;semPrevPago+=+l.vTotal||0;}else{prevCasados+=e;pagoCasados+=+l.vTotal||0;}});
-  naoAchados.forEach(i=>{const e=CP.estimativaItem(i);if(e==null)naoSem++;else prevNao+=e;});
-  previsto=CP.r2(previsto);const passou=CP.r2(total-previsto);
-  return{naoAchados,extras,somaExtras:CP.r2(extras.reduce((s,l)=>s+(+l.vTotal||0),0)),soma,total,difSoma:CP.r2(total-soma),previsto,passou,
-    passouPct:previsto>0?Math.round(passou/previsto*1000)/10:null,prevCasados:CP.r2(prevCasados),pagoCasados:CP.r2(pagoCasados),difPreco:CP.r2(pagoCasados-prevCasados),
+  // uma base só de "previsto": o preço do plano "Vou ao mercado" (guardado item a item); sem plano, o preço de referência/último pago
+  const lv=rc.listaId&&CP.por("listas",rc.listaId),vi=(lv&&lv.vou&&lv.vou.itens)||{},est=i=>vi[i.id]!=null?vi[i.id]:CP.estimativaItem(i);
+  its.forEach(i=>{const e=est(i);if(e!=null)previsto+=e;});
+  rc.linhas.forEach(l=>{if(!l.itemId)return;const it=its.find(x=>x.id===l.itemId),e=it?est(it):null;if(e==null){semPrevN++;semPrevPago+=+l.vTotal||0;}else{prevCasados+=e;pagoCasados+=+l.vTotal||0;}});
+  naoAchados.forEach(i=>{const e=est(i);if(e==null)naoSem++;else prevNao+=e;});
+  previsto=CP.r2(previsto);
+  return{naoAchados,extras,somaExtras:CP.r2(extras.reduce((s,l)=>s+(+l.vTotal||0),0)),soma,total,difSoma:CP.r2(total-soma),previsto,
+    difPct:prevCasados>0?Math.round((pagoCasados-prevCasados)/prevCasados*1000)/10:null,prevCasados:CP.r2(prevCasados),pagoCasados:CP.r2(pagoCasados),difPreco:CP.r2(pagoCasados-prevCasados),
     semPrevN,semPrevPago:CP.r2(semPrevPago),prevNao:CP.r2(prevNao),naoSem};};
 // linha "a mais" que talvez seja um item da lista que não casou (para a tela oferecer "ligar")
 CP.sugestaoLigar=function(rc,k){const an=CP.analisar(rc),l=rc.linhas[k];if(!l||l.itemId||!an.naoAchados.length)return null;
@@ -6048,6 +6050,7 @@ function avisosTopo(){let h="";
   try{const pct=CP.memoriaPct();if(pct>=60&&!CP.erroGravar)h+=`<div class="card cp-aviso" role="status"><b>💾 A memória deste aparelho está em ${pct}%.</b> Em Ajustes, exporte um backup da Lista; perto de 95% o app para de gravar compras novas (para proteger as Contas Casa).</div>`;
     if(CP.liberouTxt&&Date.now()-(CP.liberou||0)<86400000)h+=`<div class="card cp-aviso" role="status"><b>🧹 Para caber, o app apagou:</b> ${esc(CP.liberouTxt)}. Seus dados e compras não foram tocados.</div>`;}catch(e){}
   if(CP.erroGravar)h+=`<div class="card cp-fixo" role="alert" style="border-color:var(--rose)"><b>⚠ Não está salvando neste aparelho</b><p class="note" style="margin-top:4px">${esc(CP.erroGravar)}</p></div>`;
+  if(ui.desfPego&&Date.now()<ui.desfPego.ate&&ui.aba==="lista"&&!ui.mostrarPegos)h+=`<div class="card cp-aviso cp-fixo" role="status">✓ <b>${esc(ui.desfPego.nome)}</b> pego. <button class="btn cp-mini" onclick="CP.desfazerPego()">↺ Desfazer</button></div>`;
   if(ui.desfazer&&Date.now()<ui.desfazer.ate&&ui.aba==="lista")h+=`<div class="card cp-aviso cp-fixo" role="status">🗑 <b>${esc(ui.desfazer.copia.nome)}</b> removido. <button class="btn cp-mini" onclick="CP.desfazerRemover()">↺ Desfazer</button></div>`;
   h+=avisoVersao();
   if(ui.aba==="lista"&&!CP.nomeDefinido())h+=`<div class="card cp-aviso"><b>👋 Como você quer aparecer?</b><p class="note" style="margin-top:4px">Este nome aparece para a outra pessoa quando você marca um item como pego. Escolha um nome por aparelho.</p><div class="row"><input id="cpNomeInicial" aria-label="Seu nome" autocomplete="given-name" maxlength="30" placeholder="seu nome" style="flex:1;min-width:140px"><button class="btn primary" onclick="CP.salvarNomeInicial()">Salvar</button></div></div>`;
@@ -6075,7 +6078,7 @@ CP.render=function(){const el=$("cpApp");if(!el||!listaAberta())return;
       <button class="icone-btn" title="Ocultar/mostrar valores" aria-label="Ocultar ou mostrar valores" onclick="CP.olho()">${olhoAberto()?SVG_OLHO_ABERTO:SVG_OLHO_FECHADO}</button></div>
     ${avisos}
     ${rasc&&ui.aba!=="conferir"?`<div class="card cp-aviso" onclick="CP.irAba('conferir')">🧾 Há uma conferência de nota em andamento — <b>toque para continuar</b></div>`:""}
-    <div class="subabas">${abas.map(([id,n])=>`<button class="${ui.aba===id?"on":""}" ${ui.aba===id?'aria-current="page"':""} onclick="CP.irAba('${id}')">${n}</button>`).join("")}</div>
+    ${ui.aba==="lista"&&CP.emModoMercado()?"":`<div class="subabas">${abas.map(([id,n])=>`<button class="${ui.aba===id?"on":""}" ${ui.aba===id?'aria-current="page"':""} onclick="CP.irAba('${id}')">${n}</button>`).join("")}</div>`}
     <div id="cpCorpo">${corpo}</div>`;
   try{posDesenho();}catch(e){}
   try{restaurarTela(guarda);}catch(e){}
@@ -6143,7 +6146,7 @@ CP.removerCartao=function(id){if(!confirm("Remover este cartão? As compras anti
 function telaLista(){
   const abertas=CP.listasAbertas();
   if(ui.lista&&!abertas.some(l=>l.id===ui.lista))ui.lista=null;
-  if(!ui.lista&&abertas.length)ui.lista=abertas[0].id;
+  if(!ui.lista&&abertas.length){const m=listaNoModo();ui.lista=abertas.some(l=>l.id===m)?m:abertas[0].id;if(m===ui.lista)ui.mostrarPegos=false;}
   const ym=CP.ymAtual();
   if(!ui.lista)return `<div class="card">${cardVR()}</div><div class="card"><h3>Nenhuma lista aberta</h3>
     <p class="note">Crie uma lista e vá adicionando os itens. Quem estiver com o app aberto vê ao vivo o que foi pego.</p>
@@ -6153,15 +6156,37 @@ function telaLista(){
   const pend=its.filter(i=>i.estado==="pendente"),pegos=its.filter(i=>i.estado==="pego");
   const pv=CP.previaLista(l.id),r=CP.resumoMes(ym);
   const secoes=Object.create(null);its.filter(i=>ui.mostrarPegos||i.estado!=="pego").forEach(i=>{(secoes[i.secao||"Outros"]=secoes[i.secao||"Outros"]||[]).push(i);});
-  const eu=CP.eu().nome;
+  const eu=CP.eu().nome,mm=CP.emModoMercado();
   const linha=i=>{const u=i.produtoId&&CP.ultimoPreco(i.produtoId);const ok=i.estado==="pego";
     const tag=i.estado==="faltou"?'<span class="pill rose">faltou</span>':i.estado==="outroMercado"?`<span class="pill">outro mercado${i.outroMercado?": "+esc(i.outroMercado):""}</span>`:i.estado==="dispensado"?'<span class="pill">não precisou</span>':"";
     return `<div class="cp-item ${ok?"ok":""}" data-ancora="${esc(i.id)}">
       <button class="cp-check" role="checkbox" aria-checked="${ok?"true":"false"}" aria-label="${esc(i.nome)}" onclick="CP.pegar('${A(i.id)}','${ok?"pendente":"pego"}')">${ok?"✓":""}</button>
-      <div class="cp-nome" role="button" tabindex="0" aria-label="editar ${esc(i.nome)}" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();CP.editar('${A(i.id)}')}" onclick="CP.editar('${A(i.id)}')"><span class="cp-emo" aria-hidden="true">${esc(emojiDe(i))}</span><b>${esc(i.nome)}</b> <span class="note" style="margin:0">${esc(fmtQtd(i.qtd))} ${esc(i.un||"un")}</span> ${tag}${i.aMais?' <span class="pill rose">a mais</span>':""}${(()=>{try{const m=CP.mercadoDoItem(i);return m?` <span class="pill">📍 ${esc(CP.nomeMercado(m))}</span>`:"";}catch(e){return"";}})()}
-        <div class="note" style="margin:0">${ok&&i.pegoPor?"✓ "+esc(i.pegoPor)+(i.pegoEm?" às "+new Date(i.pegoEm).toLocaleTimeString("pt-BR",{hour:"2-digit",minute:"2-digit"}):""):i.resp?"🙋 "+esc(i.resp):""}${u?(()=>{const f=CP.idadePreco(u.data);return` · últ. ${F(u.vUnit)} (${esc(u.mercado)}, ${dataBR(u.data)} · <span class="cp-idade ${f.faixa}">${esc(f.txt)}</span>)`;})():""}</div>${precoItemHtml(i)}</div>
-      <button class="btn cp-mini cp-del" style="flex:none;min-width:44px;min-height:44px" aria-label="remover ${esc(i.nome)} da lista" title="remover da lista" onclick="CP.removerItem('${A(i.id)}')">🗑</button>
+      <div class="cp-nome" role="button" tabindex="0" aria-label="editar ${esc(i.nome)}" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();CP.editar('${A(i.id)}')}" onclick="CP.editar('${A(i.id)}')"><span class="cp-emo" aria-hidden="true">${esc(emojiDe(i))}</span><b>${esc(i.nome)}</b> <span class="note" style="margin:0">${esc(fmtQtd(i.qtd))} ${esc(i.un||"un")}</span> ${tag}${i.aMais?' <span class="pill rose">a mais</span>':""}${(()=>{try{const m=CP.mercadoDoItem(i);return m&&!(mm&&l.vou&&l.vou.mId===m)?` <span class="pill">📍 ${esc(CP.nomeMercado(m))}</span>`:"";}catch(e){return"";}})()}
+        ${mm?`<div class="note" style="margin:0">${ok&&i.pegoPor?"✓ "+esc(i.pegoPor):i.resp?"🙋 "+esc(i.resp):""}${i.precoRef?" 💲 "+F(i.precoRef.p):u?" últ. "+F(u.vUnit):""}</div>`:`<div class="note" style="margin:0">${ok&&i.pegoPor?"✓ "+esc(i.pegoPor)+(i.pegoEm?" às "+new Date(i.pegoEm).toLocaleTimeString("pt-BR",{hour:"2-digit",minute:"2-digit"}):""):i.resp?"🙋 "+esc(i.resp):""}${u?(()=>{const f=CP.idadePreco(u.data);return` · últ. ${F(u.vUnit)} (${esc(u.mercado)}, ${dataBR(u.data)} · <span class="cp-idade ${f.faixa}">${esc(f.txt)}</span>)`;})():""}</div>${precoItemHtml(i)}`}</div>
+      ${mm?"":`<button class="btn cp-mini cp-del" style="flex:none;min-width:44px;min-height:44px" aria-label="remover ${esc(i.nome)} da lista" title="remover da lista" onclick="CP.removerItem('${A(i.id)}')">🗑</button>`}
     </div>${opcoesHtml(i)}${ui.editando===i.id?editorItem(i):""}`;};
+  const carrinho=`<div class="cp-carrinho">🧺 <span id="cpCarrinhoTxt">${carrinhoHtml(l.id)}</span><input id="cpCarrinhoIn" type="text" inputmode="decimal" data-cpnum="2" value="${esc(ui.carrinho||"")}" aria-label="total que o caixa mostra até agora" placeholder="total no caixa até agora" oninput="CP.carrinhoDig(this.value)" style="flex:1;min-width:130px"></div>`;
+  const filtro=`<div class="cp-filtro" role="group" aria-label="O que mostrar na lista" style="display:flex;gap:6px;margin:8px 0 2px">
+        <button class="btn ${ui.mostrarPegos?"":"primary"}" style="flex:1" aria-pressed="${!ui.mostrarPegos}" onclick="CP.ui.mostrarPegos=false;CP.render()">🛒 Faltam ${pend.length}</button>
+        <button class="btn ${ui.mostrarPegos?"primary":""}" style="flex:1" aria-pressed="${!!ui.mostrarPegos}" onclick="CP.ui.mostrarPegos=true;CP.render()">📋 Todos ${its.length}</button></div>
+      <div class="cp-prog" role="progressbar" aria-label="itens pegos" aria-valuemin="0" aria-valuemax="${its.length}" aria-valuenow="${pegos.length}" style="height:8px;border-radius:4px;background:var(--border,#e2e8f0);overflow:hidden;margin:2px 0 6px"><div style="height:100%;width:${its.length?Math.round(pegos.length/its.length*100):0}%;background:#0f766e"></div></div>
+      ${its.length&&!pend.length&&!ui.mostrarPegos?`<div class="cp-aviso card" style="margin:8px 0" role="status">🎉 <b>Não falta nada!</b> ${pegos.length} ${pegos.length===1?"item pego":"itens pegos"}. <button class="btn cp-mini" onclick="CP.ui.mostrarPegos=true;CP.render()">Ver todos</button></div>`:""}`;
+  const adicionar=`<div class="cp-add"><input id="cpItemNome" list="cpProdutos" placeholder="adicionar item (ex.: arroz ou arroz/tio joão)" autocomplete="off" onkeydown="if(event.key==='Enter')CP.addItemTela()">
+        <input id="cpItemQtd" type="text" inputmode="decimal" data-cpnum="q" value="1" aria-label="quantidade" style="width:70px">
+        <select id="cpItemUn">${["un","kg","g","L","pct","cx","dz"].map(u=>`<option>${u}</option>`).join("")}</select>
+        <select id="cpItemMerc" aria-label="mercado deste item (opcional)"><option value="">qualquer mercado</option>${CP.vivos("mercados").sort((a,b)=>String(a.apelido||a.nome).localeCompare(String(b.apelido||b.nome),"pt-BR")).map(m=>`<option value="${esc(m.id)}">${esc(m.apelido||m.nome)}</option>`).join("")}</select>
+        <button class="btn primary" aria-label="adicionar à lista" onclick="CP.addItemTela()">+</button><button class="btn" title="Peguei algo que não estava na lista: entra já como pego" onclick="CP.addPegueiAMais()">✓ peguei a mais</button></div>
+      <datalist id="cpProdutos">${CP.vivos("produtos").map(p=>`<option value="${esc(p.nome)}">`).join("")}</datalist>`;
+  const porSecao=`${Object.entries(secoes).map(([s,xs])=>`<div class="cp-secao"><div class="flexbet"><span>${emoSec(s)} ${esc(s)} <span class="note" style="margin:0">${(()=>{const t=its.filter(x=>(x.secao||"Outros")===s),f=t.filter(x=>x.estado==="pendente").length;return f?(f===1?"falta 1":"faltam "+f)+" de "+t.length:"✓ tudo pego";})()}</span></span><button class="btn cp-mini" onclick="CP.euPego('${A(s)}')">🙋 eu pego</button></div>${xs.map(linha).join("")}</div>`).join("")}`;
+  const rodape=`<div class="cp-rodape"><button class="btn primary" style="flex:1" onclick="CP.finalizar()">🧾 Finalizar compra (ler a nota)</button></div>`;
+  if(mm){const v=l.vou;
+    return `<div class="card cp-modo" id="cpModo"><div class="flexbet"><b>🛒 No mercado: ${esc(l.nome)}</b><button class="btn" onclick="CP.modoMercado('${A(l.id)}',false)">Sair do modo mercado</button></div>
+      <p class="note" style="margin:4px 0 0">${v?`🚗 ${esc(v.rede)} · estimativa ${F(v.est)} · `:""}<span class="cp-ao-vivo ${CP.estadoVivo().ok?"":"off"}" id="cpVivo">${esc(CP.estadoVivo().txt)}</span></p>
+      ${carrinho}
+      ${filtro}</div>
+    <div class="card">${its.length?porSecao:`<p class="note">Lista vazia.</p>`}</div>
+    <details class="card" id="cpAddModo" ${ui.addAberto?"open":""} ontoggle="CP.ui.addAberto=this.open"><summary style="min-height:44px;display:flex;align-items:center"><b>➕ Adicionar item ou “peguei a mais”</b></summary>${adicionar}</details>
+    ${rodape}`;}
   return `<div class="card">${cardVR()}
       <div class="cp-prev">🧮 Estimativa desta lista: <b id="cpEstTotal">${F(pv.total)}</b>${pv.sem?` <span class="note" style="margin:0">(${pv.sem} item(ns) ainda sem preço conhecido)</span>`:""}
       <span class="note" style="margin:0" id="cpEstRef">${pv.ref?` (${CP.fmtNum(pv.ref,0)} com preço de hoje da busca)`:""}</span><span class="note cp-idade ambar" style="margin:0" id="cpEstVelhos">${pv.velhos?` ⚠ ${CP.fmtNum(pv.velhos,0)} ${pv.velhos===1?"item usa":"itens usam"} preço de nota com mais de 30 dias`:""}</span>${orcHtml(l,pv,r)}<div id="cpAutoBox">${autoLinha()}</div></div></div>
@@ -6170,24 +6195,16 @@ function telaLista(){
       <div class="flexbet"><div class="row">${abertas.length>1?`<select onchange="CP.ui.lista=this.value;CP.render()">${abertas.map(x=>`<option value="${esc(x.id)}" ${x.id===l.id?"selected":""}>${esc(x.nome)}</option>`).join("")}</select>`:`<h3 style="margin:0">${esc(l.nome)}</h3>`}
         <span class="note" style="margin:0">${pegos.length}/${its.length} pegos · <span class="cp-ao-vivo ${CP.estadoVivo().ok?"":"off"}" id="cpVivo">${esc(CP.estadoVivo().txt)}</span></span></div>
         <div class="row"><button class="btn" aria-label="Renomear a lista" onclick="CP.renomearLista()">✏️</button><button class="btn" onclick="CP.fecharLista()">✔ Fechar lista</button><button class="btn" onclick="CP.criarLista(true)">+ lista</button></div></div>
-      <div class="cp-carrinho">🧺 <span id="cpCarrinhoTxt">${carrinhoHtml(l.id)}</span><input id="cpCarrinhoIn" type="text" inputmode="decimal" data-cpnum="2" value="${esc(ui.carrinho||"")}" aria-label="total que o caixa mostra até agora" placeholder="total no caixa até agora" oninput="CP.carrinhoDig(this.value)" style="flex:1;min-width:130px"></div>
-      <div class="cp-filtro" role="group" aria-label="O que mostrar na lista" style="display:flex;gap:6px;margin:8px 0 2px">
-        <button class="btn ${ui.mostrarPegos?"":"primary"}" style="flex:1" aria-pressed="${!ui.mostrarPegos}" onclick="CP.ui.mostrarPegos=false;CP.render()">🛒 Faltam ${pend.length}</button>
-        <button class="btn ${ui.mostrarPegos?"primary":""}" style="flex:1" aria-pressed="${!!ui.mostrarPegos}" onclick="CP.ui.mostrarPegos=true;CP.render()">📋 Todos ${its.length}</button></div>
-      <div class="cp-prog" role="progressbar" aria-label="itens pegos" aria-valuemin="0" aria-valuemax="${its.length}" aria-valuenow="${pegos.length}" style="height:8px;border-radius:4px;background:var(--border,#e2e8f0);overflow:hidden;margin:2px 0 6px"><div style="height:100%;width:${its.length?Math.round(pegos.length/its.length*100):0}%;background:#0f766e"></div></div>
-      ${its.length&&!pend.length&&!ui.mostrarPegos?`<div class="cp-aviso card" style="margin:8px 0" role="status">🎉 <b>Não falta nada!</b> ${pegos.length} ${pegos.length===1?"item pego":"itens pegos"}. <button class="btn cp-mini" onclick="CP.ui.mostrarPegos=true;CP.render()">Ver todos</button></div>`:""}
-      <div class="cp-add"><input id="cpItemNome" list="cpProdutos" placeholder="adicionar item (ex.: arroz ou arroz/tio joão)" autocomplete="off" onkeydown="if(event.key==='Enter')CP.addItemTela()">
-        <input id="cpItemQtd" type="text" inputmode="decimal" data-cpnum="q" value="1" aria-label="quantidade" style="width:70px">
-        <select id="cpItemUn">${["un","kg","g","L","pct","cx","dz"].map(u=>`<option>${u}</option>`).join("")}</select>
-        <select id="cpItemMerc" aria-label="mercado deste item (opcional)"><option value="">qualquer mercado</option>${CP.vivos("mercados").sort((a,b)=>String(a.apelido||a.nome).localeCompare(String(b.apelido||b.nome),"pt-BR")).map(m=>`<option value="${esc(m.id)}">${esc(m.apelido||m.nome)}</option>`).join("")}</select>
-        <button class="btn primary" aria-label="adicionar à lista" onclick="CP.addItemTela()">+</button><button class="btn" title="Peguei algo que não estava na lista: entra já como pego" onclick="CP.addPegueiAMais()">✓ peguei a mais</button></div>
-      <datalist id="cpProdutos">${CP.vivos("produtos").map(p=>`<option value="${esc(p.nome)}">`).join("")}</datalist>
+      ${carrinho}
+      <button class="btn" id="cpEntrarModo" style="width:100%;margin:6px 0 0" onclick="CP.modoMercado('${A(l.id)}',true)">🛒 Estou no mercado (só o que falta)</button>
+      ${filtro}
+      ${adicionar}
       ${its.length?"":`<p class="note">Lista vazia. Adicione os itens acima${CP.sugestoesReposicao(l.id).length?" ou use as sugestões abaixo":""}.</p>`}
-      ${Object.entries(secoes).map(([s,xs])=>`<div class="cp-secao"><div class="flexbet"><span>${emoSec(s)} ${esc(s)} <span class="note" style="margin:0">${(()=>{const t=its.filter(x=>(x.secao||"Outros")===s),f=t.filter(x=>x.estado==="pendente").length;return f?(f===1?"falta 1":"faltam "+f)+" de "+t.length:"✓ tudo pego";})()}</span></span><button class="btn cp-mini" onclick="CP.euPego('${A(s)}')">🙋 eu pego</button></div>${xs.map(linha).join("")}</div>`).join("")}
+      ${porSecao}
       <div class="row" style="margin-top:10px;justify-content:space-between"><span class="note" style="margin:0">você aparece como <b>${esc(eu)}</b> (<a href="#" onclick="CP.irAba('ajustes');return false">trocar</a>)</span></div>
     </div>
     ${blocoSugestoes(l.id)}
-    <div class="cp-rodape"><button class="btn primary" style="flex:1" onclick="CP.finalizar()">🧾 Finalizar compra (ler a nota)</button></div>`;}
+    ${rodape}`;}
 const fmtQtd=q=>{q=+q||0;return q.toLocaleString("pt-BR",{maximumFractionDigits:3});};
 function editorItem(i){return `<div class="cp-editor">
   <div class="row"><input id="cpEdNome" value="${esc(i.nome)}" style="flex:1;min-width:140px"><input id="cpEdQtd" type="text" inputmode="decimal" data-cpnum="q" value="${esc(qtdTxt(i.qtd))}" aria-label="quantidade" style="width:80px">
@@ -6330,6 +6347,13 @@ CP.addSugestao=function(pid){const p=CP.por("produtos",pid);if(!p)return;if(!ui.
 // ✓: a tela manda o que a pessoa QUER ("pego" ou "pendente"), nunca "inverter". Assim, se a tela estava velha e o outro já marcou,
 // o toque não desfaz a marca dele; ignora toque duplo (<0,4 s) no mesmo item.
 const toques={};
+// 🛒 modo mercado: a Lista só com o que falta, o total e o ✓. Vale para UMA lista e fica guardado no aparelho (o iPhone pode fechar o app no meio da compra)
+const CHAVE_MODO=()=>KEY+"__compras_modo";
+const listaNoModo=()=>{try{return localStorage.getItem(CHAVE_MODO())||"";}catch(e){return"";}};
+CP.modoMercado=function(lid,on){try{if(on)localStorage.setItem(CHAVE_MODO(),lid);else localStorage.removeItem(CHAVE_MODO());}catch(e){}
+  if(on){ui.lista=lid;ui.aba="lista";}ui.mostrarPegos=!on;ui.editando=null;ui.addAberto=false;CP.render();if(window.scrollTo)window.scrollTo(0,0);};
+CP.emModoMercado=()=>!!ui.lista&&listaNoModo()===ui.lista;
+CP.desfazerPego=function(){const d=ui.desfPego;ui.desfPego=null;if(d&&CP.por("itens",d.id)){CP.definirPego(d.id,false);CP.gravar();}CP.render();};
 CP.pegar=function(id,quero){const t=Date.now();if(toques[id]&&t-toques[id]<400)return;toques[id]=t;
   CP.absorver();const i=CP.por("itens",id);if(!i){CP.render();return;}
   const eu=CP.eu();
@@ -6339,6 +6363,7 @@ CP.pegar=function(id,quero){const t=Date.now();if(toques[id]&&t-toques[id]<400)r
     CP.definirPego(id,false);}
   else{
     if(i.estado==="pego"){toast("✓ "+esc(i.pegoPor||"Outra pessoa")+" já tinha pego "+esc(i.nome)+(i.pegoEm?" às "+new Date(i.pegoEm).toLocaleTimeString("pt-BR",{hour:"2-digit",minute:"2-digit"}):"")+".");CP.render();return;}
+    if(!ui.mostrarPegos){ui.desfPego={id,nome:i.nome,ate:Date.now()+8000};clearTimeout(CP._tPego);CP._tPego=setTimeout(()=>{ui.desfPego=null;if(listaAberta())CP.renderFundo();},8200);} // em "Faltam" o item some: dá para voltar atrás
     CP.definirPego(id,true);if(!CP.nomeDefinido())toast("✓ Marcado. Diga seu nome no topo da Lista para a outra pessoa saber quem pegou.");}
   CP.gravar();CP.render();};
 CP.editar=function(id){ui.editando=ui.editando===id?null:id;CP.render();};
@@ -6391,7 +6416,7 @@ function telaConferir(){
       <ol style="margin:4px 0 8px;padding-left:20px"><li>Toque em <b>Abrir a nota</b> (abre a página da Sefaz).</li><li>Selecione tudo e copie.</li><li>Volte aqui e toque em <b>Colar o que copiei</b>.</li></ol>
       <div class="row"><a class="btn" href="${esc(rc.link)}" target="_blank" rel="noopener noreferrer">🧾 Abrir a nota</a><button class="btn primary" id="cpColarCopiado" onclick="CP.colarCopiado()">📋 Colar o que copiei</button></div></div>`:""}
   </div>
-  <div id="cpPassou">${passouTudo(rc,an)}</div>
+  <div id="cpPassou">${passouHtml(rc,an)}</div>
   <div class="card"><h3>Itens ${rc.origem==="nfce"?"da nota":"comprados"} (${rc.linhas.length})</h3>
     ${rc.linhas.map((ln,k)=>`<div class="cp-linha ${ln.itemId?"":"extra"}">
       <div class="cp-ldesc"><b>${esc(ln.desc)}</b>${ln.itemId?(ln.conf<.8?' <span class="pill">confira</span>':' <span class="pill teal">da lista</span>'):' <span class="pill rose">a mais</span>'}</div>
@@ -6442,33 +6467,25 @@ function resumoA(an){return `<tr><td>Soma dos itens</td><td class="n">${F(an.som
 function resumoB(rc,an){const sp=rc.origem!=="nfce"?semPreco(rc):0,sg=v=>(v>0?"+":v<0?"−":"")+F(Math.abs(v));
   return `${sp?`<tr><td colspan="2" class="rose"><b>⚠ ${sp} ${sp===1?"item sem preço":"itens sem preço"}</b> (vai entrar como R$ 0,00)</td></tr>`:""}
       ${Math.abs(an.difSoma)>=.01?`<tr><td>${an.difSoma<0?"Descontos":"Diferença"}</td><td class="n ${an.difSoma<0?"teal":"rose"}">${F(an.difSoma)}</td></tr>`:""}
-      ${an.extras.length?`<tr><td>A mais (${an.extras.length} item(ns) fora da lista)</td><td class="n rose">${F(an.somaExtras)}</td></tr>`:""}
-      ${an.previsto?`<tr><td>Previsto pela lista (seus preços)</td><td class="n">${F(an.previsto)}</td></tr>
-        <tr><td class="note" style="margin:0">↳ preço dos itens da lista: previsto ${F(an.prevCasados)}, pago ${F(an.pagoCasados)}</td><td class="n ${an.difPreco>0?"rose":"teal"}">${sg(an.difPreco)}</td></tr>
-        ${an.semPrevN?`<tr><td class="note" style="margin:0">↳ ${an.semPrevN} item(ns) da lista sem preço previsto</td><td class="n rose">${sg(an.semPrevPago)}</td></tr>`:""}
-        ${an.extras.length?`<tr><td class="note" style="margin:0">↳ itens a mais (fora da lista)</td><td class="n rose">${sg(an.somaExtras)}</td></tr>`:""}
-        ${an.naoAchados.length?`<tr><td class="note" style="margin:0">↳ ${an.naoAchados.length} item(ns) da lista que não vieram nesta nota${an.naoSem?" ("+an.naoSem+" sem previsão)":""}</td><td class="n teal">${sg(-an.prevNao)}</td></tr>`:""}
-        <tr><td><b>${an.passou>0?"Passou do previsto":"Ficou abaixo do previsto"}</b></td><td class="n ${an.passou>0?"rose":"teal"}"><b>${F(Math.abs(an.passou))}</b></td></tr>`:""}`;}
-// manchete clara no topo: previsto × nota × diferença, em frase
-function passouHtml(rc,an){if(!(an.previsto>0))return rc.listaId?`<div class="card"><p class="note" style="margin:0">ℹ️ A lista ainda não tem preços previstos para comparar. Depois desta compra, os preços ficam guardados.</p></div>`:"";
-  const ab=an.passou>0,pct=an.passouPct!=null?" ("+(ab?"+":"")+CP.fmtNum(an.passouPct,1)+"%)":"",cor=ab?"rose":"teal";
-  const parte=[];if(Math.abs(an.difPreco)>=.01)parte.push((an.difPreco>0?"itens da lista mais caros: ":"itens da lista mais baratos: ")+F(Math.abs(an.difPreco)));
-  if(an.extras.length)parte.push(an.extras.length+" item(ns) fora da lista: "+F(an.somaExtras));if(an.naoAchados.length)parte.push(an.naoAchados.length+" da lista não vieram: −"+F(an.prevNao));
-  return `<div class="card cp-passou" role="status" style="border-color:var(--${ab?"rose":"teal"},#999)"><b>📊 Você previu ${F(an.previsto)} para ${CP.fmtNum(rc.linhas.filter(l=>l.itemId).length+an.naoAchados.length,0)} item(ns) da lista; a nota deu ${F(an.total)}.</b>
-    <div class="${cor}" style="margin-top:4px"><b>${ab?"Passou "+F(an.passou):an.passou<0?"Ficou "+F(-an.passou)+" abaixo":"Bateu certinho"}${pct}</b></div>
-    ${parte.length?`<p class="note" style="margin:4px 0 0">Por quê: ${esc(parte.join(" · "))}.</p>`:""}
-    ${an.extras.length&&an.naoAchados.length?`<p class="note" style="margin:4px 0 0">⚠ ${an.extras.length} linha(s) da nota ficaram “a mais” e ${an.naoAchados.length} item(ns) da lista ficaram sem nota. Pode ser o mesmo produto com nome diferente: use “ligar” na linha, ou escolha o item da lista no seletor dela.</p>`:""}</div>`;}
-function vouHtml(rc,an){const l=rc&&rc.listaId&&CP.por("listas",rc.listaId),v=l&&l.vou;if(!v)return"";
-  // compara só o que veio na nota: estimativa do plano para cada item da lista × o que a nota cobrou por ele
-  const m=v.itens||{};let est=0,pago=0,nv=0;(rc.linhas||[]).forEach(x=>{if(x.itemId&&m[x.itemId]!=null){est+=m[x.itemId];pago+=(+x.vTotal)||((+x.vUnit||0)*(+x.qtd||1));nv++;}});
-  est=CP.r2(est);pago=CP.r2(pago);const dif=CP.r2(pago-est),ab=dif>0.009,igual=Math.abs(dif)<=0.009,cor=ab?"rose":"teal";
-  const nao=(an.naoAchados||[]).filter(i=>m[i.id]!=null),estNao=CP.r2(nao.reduce((t,i)=>t+m[i.id],0));
-  if(!nv)return`<div class="card cp-vouconf" id="cpVouConf"><b>🚗 Você foi ao ${esc(v.rede)}</b><p class="note" style="margin:4px 0 0">Nenhum item desta nota é da lista com preço estimado, então não dá para comparar com a estimativa de ${F(v.est)}.</p></div>`;
-  return`<div class="card cp-vouconf" id="cpVouConf"><b>🚗 Você foi ao ${esc(v.rede)}: estimativa × nota</b>
-    <p style="margin:4px 0 0">Dos itens da lista que vieram (${CP.fmtNum(nv,0)}): estimativa <b>${F(est)}</b> · nota <b>${F(pago)}</b></p>
-    <div class="${cor}" style="margin-top:2px"><b>${igual?"Bateu com a estimativa":ab?"Gastou "+F(dif)+" a mais que o previsto":"Gastou "+F(-dif)+" a menos que o previsto"}</b>${est>0&&!igual?" ("+(ab?"+":"")+CP.fmtNum(dif/est*100,1)+"%)":""}</div>
-    <p class="note" style="margin:4px 0 0">${an.extras.length?`Fora da lista: ${F(an.somaExtras)} (não entra na conta acima). `:""}${nao.length?`${CP.fmtNum(nao.length,0)} ${nao.length===1?"item da lista não veio":"itens da lista não vieram"} (estimados em ${F(estNao)}). `:""}Plano todo: estimativa ${F(v.est)}${v.ideal<v.est-0.009?`; cada item no mais barato daria ${F(v.ideal)}`:""}. O preço do site pode ser diferente do da loja.</p></div>`;}
-const passouTudo=(rc,an)=>vouHtml(rc,an)+passouHtml(rc,an);
+      ${an.extras.length?`<tr><td>A mais (${an.extras.length} item(ns) fora da lista)</td><td class="n rose">${F(an.somaExtras)}</td></tr>`:""}`;}
+// UM cartão só: quanto passou nos itens da lista que vieram (previsto × cobrado) e a conta que fecha no total da nota
+function passouHtml(rc,an){if(!rc.listaId)return"";const l=CP.por("listas",rc.listaId),v=l&&l.vou;
+  const casados=rc.linhas.filter(x=>x.itemId).length,com=casados-an.semPrevN,nao=an.naoAchados.length;
+  const dif=an.difPreco,ab=dif>.009,igual=Math.abs(dif)<=.009,cor=ab?"rose":"teal",it=n=>n===1?"item":"itens";
+  const lin=(t,x,c)=>`<tr><td>${t}</td><td class="n ${c||""}">${x}</td></tr>`;
+  return`<div class="card cp-passou" id="cpPrevisto" role="status" style="border-color:var(--${com&&ab?"rose":"teal"},#999)"><b>📊 Passou do previsto?</b>
+    ${com?`<div class="${cor}" style="margin-top:4px;font-size:1.15em"><b>${igual?"Bateu certinho":ab?"Passou "+F(dif):"Ficou "+F(-dif)+" abaixo"}</b>${an.difPct!=null&&!igual?" ("+(ab?"+":"")+CP.fmtNum(an.difPct,1)+"%)":""}</div>
+    <p style="margin:4px 0 0">${com===1?"No item da lista que veio":"Nos "+CP.fmtNum(com,0)+" itens da lista que vieram"}: previsto <b>${F(an.prevCasados)}</b>, a nota cobrou <b>${F(an.pagoCasados)}</b>.</p>`
+    :`<p class="note" style="margin:4px 0 0">Nenhum item desta nota tem preço previsto ainda. Depois desta compra, os preços ficam guardados.</p>`}
+    <table style="margin-top:6px">
+      ${com?lin("Itens da lista que vieram",F(an.pagoCasados)):""}
+      ${an.semPrevN?lin(`Itens da lista sem preço previsto (${an.semPrevN})`,F(an.semPrevPago)):""}
+      ${an.extras.length?lin(`Fora da lista (${an.extras.length} ${it(an.extras.length)})`,F(an.somaExtras),"rose"):""}
+      ${Math.abs(an.difSoma)>=.01?lin(an.difSoma<0?"Descontos":"Diferença",F(an.difSoma)):""}
+      ${lin("<b>Total da nota</b>",`<b>${F(an.total)}</b>`)}</table>
+    ${nao?`<p class="note" style="margin:4px 0 0">${CP.fmtNum(nao,0)} ${nao===1?"item da lista não está":"itens da lista não estão"} nesta nota${an.prevNao?` (${nao===1?"previsto":"previstos"} em ${F(an.prevNao)})`:""}: não ${nao===1?"entra":"entram"} na conta.</p>`:""}
+    ${v?`<p class="note" style="margin:4px 0 0">Previsto = os preços de quando você tocou em 🚗 Vou neste mercado (${esc(v.rede)}). O preço do site pode ser diferente do da loja.</p>`:""}
+    ${an.extras.length&&nao?`<p class="note" style="margin:4px 0 0">⚠ Há linha da nota “a mais” e item da lista sem nota. Se for o mesmo produto com outro nome, use “ligar” na linha.</p>`:""}</div>`;}
 function ligarHtml(rc,k){let it=null;try{it=CP.sugestaoLigar(rc,k);}catch(e){}return it?`<button class="btn cp-mini" aria-label="ligar ${esc(rc.linhas[k].desc)} ao item ${esc(it.nome)} da lista" onclick="CP.rcLinha(${k},'itemId','${A(it.id)}')">🔗 é “${esc(it.nome)}” da lista?</button>`:"";}
 CP.rasc=()=>rasc;
 CP.rc=function(k,v){if(!rasc)return;rasc[k]=v;gravarRasc();CP.render();};
@@ -6478,7 +6495,7 @@ let tRasc=null;
 function gravarRascLogo(){clearTimeout(tRasc);tRasc=setTimeout(gravarRasc,300);}
 function atualizarTotais(){if(!rasc||rasc.etapa==="fonte")return;
   rasc.linhas.forEach((l,k)=>{const e=$("cpLT"+k);if(e)e.textContent=F(l.vTotal);});
-  const an=CP.analisar(rasc);const ta=$("cpResA"),tb=$("cpResB"),ti=$("cpTotalIn");if(ta)ta.innerHTML=resumoA(an);if(tb)tb.innerHTML=resumoB(rasc,an);const tp=$("cpPassou");if(tp)tp.innerHTML=passouTudo(rasc,an);if(ti&&ti.placeholder!==undefined)ti.placeholder=CP.fmtNum(an.soma,2);
+  const an=CP.analisar(rasc);const ta=$("cpResA"),tb=$("cpResB"),ti=$("cpTotalIn");if(ta)ta.innerHTML=resumoA(an);if(tb)tb.innerHTML=resumoB(rasc,an);const tp=$("cpPassou");if(tp)tp.innerHTML=passouHtml(rasc,an);if(ti&&ti.placeholder!==undefined)ti.placeholder=CP.fmtNum(an.soma,2);
   const v=$("cpResVA");if(v){v.innerHTML=cardVR(vaDe(rasc,an),rasc.cartaoId,rasc.data);}
   const cx=$("cpCaixa");if(cx)cx.innerHTML=caixaHtml(rasc);}
 CP.rcDig=function(i,k,txt,el){const l=rasc&&rasc.linhas[i];if(!l)return;l[k]=CP.numBR(txt);if(el&&el.classList&&k==="vUnit"){el.classList.toggle("sem-preco",!(+l.vUnit>0));if(+l.vUnit>0)el.removeAttribute("aria-invalid");else el.setAttribute("aria-invalid","true");}l.vTotal=CP.r2((+l.qtd||0)*(+l.vUnit||0));gravarRascLogo();atualizarTotais();};
@@ -7620,7 +7637,7 @@ BP.vouAoMercado=function(rede){const R=st.precosLista;if(!R||R.estado!=="ok"||R.
   BP.escolherOpcao(rede); // põe mercado e preço de hoje nos itens que ele tem
   const mId=CP.mercadoDaRede(rede);
   CP.definirVou(R.listaId,{rede,mId,est:pl.est,ideal:pl.ideal,n:pl.noMercado,nTot:pl.n,pct:pl.pct,d:CP.hoje(),itens:pl.porItem});
-  try{CP.render();}catch(e){}return true;};
+  try{CP.modoMercado(R.listaId,true);}catch(e){}return true;};
 BP.desfazerVou=function(){const R=st.precosLista,lid=R&&R.listaId;if(lid)CP.definirVou(lid,null);if(R)R.escolhida=null;try{CP.render();}catch(e){}};
 BP.limparPrecos=function(){st.precosLista=null;try{CP.render();}catch(e){}};
 
