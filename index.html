@@ -4039,7 +4039,7 @@ const FB_DOC="casas/principal";
 // Versão do app/formato. Vai no documento da nuvem e as REGRAS do Firestore exigem v >= esta versão
 // para gravar: apps antigos (ainda abertos em algum aparelho) não conseguem mais sobrescrever os
 // dados. Se a nuvem tiver uma versão MAIOR que a deste app, ele para de gravar e pede para recarregar.
-const APP_VERSAO_TXT="2026.12.23-2";
+const APP_VERSAO_TXT="2026.12.23-3";
 // número inteiro da versão, tirado do texto: "2026.10.02-9" → 2026100209 (sobe a cada publicação)
 const APP_VERSAO=(t=>{const m=t.match(/^(\d{4})\.(\d{2})\.(\d{2})-(\d+)$/);return m?+(m[1]+m[2]+m[3]+m[4].padStart(2,"0")):0;})(APP_VERSAO_TXT);
 marcarVersaoLocal();
@@ -4754,6 +4754,13 @@ function limparCartoes(l){if(!Array.isArray(l))return[];const vistos=new Set(),o
   return out;}
 // um registro com tipo errado (versão antiga com bug, backup estranho) não pode travar as telas em todos os aparelhos
 const MAX_REG=200000; // um registro maior que isto (nuvem/backup malicioso ou com defeito) é descartado: junto, 1 MB de documento e a memória do aparelho ficam protegidos
+// "Vou ao mercado": o plano escolhido na lista (e copiado na compra) — rede, mercado, estimativa, o ideal (cada item no mais barato), nº de itens e % mais baratos
+function vouOk(v){if(!v||typeof v!=="object"||Array.isArray(v))return null;const n=(k,max)=>numOk(v[k],max,0)?r2(+v[k]):null;
+  const rede=String(v.rede??"").slice(0,30);if(!rede)return null;const est=n("est",1e7),ideal=n("ideal",1e7);if(est==null||ideal==null)return null;
+  const o={rede,est,ideal,n:Math.min(Math.max(+v.n||0,0),1e4)|0,nTot:Math.min(Math.max(+v.nTot||0,0),1e4)|0,pct:Math.min(Math.max(+v.pct||0,0),100)};
+  if(typeof v.mId==="string"&&v.mId)o.mId=v.mId.slice(0,60);if(typeof v.d==="string"&&dataIsoOk(v.d))o.d=v.d;
+  if(v.itens&&typeof v.itens==="object"&&!Array.isArray(v.itens)){const it={};let k=0;for(const id in v.itens){if(k>=80)break;if(typeof id==="string"&&id.length<=48&&numOk(v.itens[id],1e7,0)){it[id]=r2(+v.itens[id]);k++;}}if(k)o.itens=it;}
+  return o;}
 function limpar(c,r){let tam=0;try{tam=JSON.stringify(r).length;}catch(e){tam=MAX_REG+1;}if(tam>MAX_REG)throw new Error("registro grande demais");
   const x=Object.assign({},r);
   x._em=Math.min(Math.max(+x._em||0,0),ANO_2100);if(x._por!=null)TXT(x,"_por");
@@ -4764,6 +4771,7 @@ function limpar(c,r){let tam=0;try{tam=JSON.stringify(r).length;}catch(e){tam=MA
     if(x.sobra!=null&&!(typeof x.sobra==="object"&&!Array.isArray(x.sobra)&&isFinite(+x.sobra.qtd)&&+x.sobra.qtd>=0&&/^\d{4}-\d{2}-\d{2}$/.test(String(x.sobra.em))))delete x.sobra;
     if(x.embPref!=null){const e=x.embPref;x.embPref=e&&typeof e==="object"&&!Array.isArray(e)&&typeof e.chave==="string"&&e.chave?{chave:e.chave.slice(0,30),rot:String(e.rot??"").slice(0,30)}:undefined;if(x.embPref===undefined)delete x.embPref;}}
   if(c==="itens"&&x.precoRef!=null){const r=x.precoRef;x.precoRef=r&&typeof r==="object"&&!Array.isArray(r)&&numOk(r.p,1e7,0.001)&&dataIsoOk(r.d)?Object.assign({p:r2(+r.p),r:String(r.r??"").slice(0,30),d:r.d},typeof r.m==="string"&&r.m?{m:r.m.slice(0,30)}:{},typeof r.k==="string"&&r.k?{k:r.k.slice(0,60)}:{},typeof r.n==="string"&&r.n?{n:r.n.slice(0,70)}:{},typeof r.e==="string"&&r.e?{e:r.e.slice(0,30)}:{},r.f?{f:1}:{},+r.v>=2?{v:Math.min(99,Math.round(+r.v))}:{}):undefined;if(x.precoRef===undefined)delete x.precoRef;}
+  if((c==="listas"||c==="compras")&&x.vou!=null){const v=vouOk(x.vou);if(v)x.vou=v;else delete x.vou;}
   if(c==="listas"&&x.orcamento!=null){if(numOk(x.orcamento,1e7,0))x.orcamento=r2(+x.orcamento);else delete x.orcamento;}
   if(c==="listas"||c==="itens"||c==="mercados"){["nome","secao","un","estado","status","listaId","produtoId","apelido","rede","cnpj","endereco","mercadoId","arquivada"].forEach(k=>TXT(x,k));}
   if(c==="config"){const t=tipoConfig(x.id);if(t)return limparConfigNovo(t,x);LISTA(x,"anos");x.anos=x.anos.map(String);TXT(x,"worker");if(!x.ofertas||typeof x.ofertas!=="object")x.ofertas={};if(x.cartoesVR!=null)x.cartoesVR=limparCartoes(x.cartoesVR);}
@@ -5160,6 +5168,9 @@ CP.mercadoDaRede=function(rede){rede=String(rede||"").slice(0,30);if(!rede)retur
   const ja=CP.vivos("mercados").filter(m=>m.rede===rede||CP.norm(m.apelido||m.nome)===CP.norm(rede)).sort((a,b)=>String(a.id).localeCompare(String(b.id)))[0];if(ja)return ja.id;
   const slug=CP.norm(rede).replace(/[^a-z0-9]+/g,"-").replace(/^-+|-+$/g,"").slice(0,40)||"mercado";
   const m=CP.garantirMercado({id:"mc-"+slug,nome:rede});if(m&&m.rede!==rede){m.rede=rede;CP.salvarReg("mercados",m);}return m?m.id:"";};
+CP.definirVou=function(lid,vou){const l=CP.por("listas",lid);if(!l)return false;
+  if(!vou){if(l.vou==null)return false;delete l.vou;}else{const v=vouOk(vou);if(!v)return false;l.vou=v;}
+  CP.salvarReg("listas",l);CP.gravar();return true;};
 CP.definirOrcamento=function(lid,v){const l=CP.por("listas",lid);if(!l)return false;const n=v==null||v===""?null:CP.numBR(v);
   if(n==null||!isFinite(n)||n<=0){if(l.orcamento==null)return false;delete l.orcamento;}else{const x=r2(Math.min(n,1e7));if(l.orcamento===x)return false;l.orcamento=x;}
   CP.salvarReg("listas",l);CP.gravar();return true;};
@@ -5835,7 +5846,8 @@ CP.pagamentoPendente=rc=>!!(rc&&rc.pagamentoIncerto&&!rc.pagamentoConfirmado);
 CP.rascunhoManual=function(lid){const its=lid?CP.itensParaNota(lid):[];
   const linhas=its.filter(i=>i.estado==="pego").map(i=>{const u=i.produtoId&&CP.ultimoPreco(i.produtoId);
     return{desc:i.nome,cod:"",qtd:+i.qtd||1,un:(i.un||"un").toUpperCase(),vUnit:u?u.vUnit:0,vTotal:u?CP.r2(u.vUnit*(+i.qtd||1)):0,itemId:i.id,conf:1};});
-  return{listaId:lid||null,mercado:{},mercadoId:"",data:CP.hoje(),chave:"",origem:"manual",linhas,faltas:{},outro:{},total:0,desconto:0,pagamento:CP.config().pagPadrao,valorVA:0};};
+  const lv=lid&&CP.por("listas",lid),mv=lv&&lv.vou&&lv.vou.mId&&CP.por("mercados",lv.vou.mId)?lv.vou.mId:""; // "Vou ao mercado": o mercado escolhido já vem marcado
+  return{listaId:lid||null,mercado:{},mercadoId:mv,data:CP.hoje(),chave:"",origem:"manual",linhas,faltas:{},outro:{},total:0,desconto:0,pagamento:CP.config().pagPadrao,valorVA:0};};
 // o que a conferência mostra: itens da lista não achados na nota, a mais, previsto × pago
 CP.analisar=function(rc){const its=rc.listaId?CP.itensParaNota(rc.listaId).filter(i=>i.estado!=="faltou"):[];
   const usados=new Set(rc.linhas.map(l=>l.itemId).filter(Boolean));
@@ -5862,7 +5874,8 @@ CP.escolhaPadrao=it=>it.estado==="pego"?"pego":it.estado==="outroMercado"?"outro
 // grava a compra: registro da compra (com itens e preços), aprende os nomes, atualiza a lista
 CP.salvarCompra=function(rc){const a=CP.analisar(rc);
   if(CP.pagamentoPendente(rc))throw new Error("Diga como esta compra foi paga antes de salvar (a nota traz uma forma de pagamento que não reconheci).");
-  const m=rc.mercadoId?CP.por("mercados",rc.mercadoId):(rc.mercado&&(rc.mercado.cnpj||rc.mercado.nome)?CP.garantirMercado(rc.mercado):null);
+  const lVou=rc.listaId&&CP.por("listas",rc.listaId),vou=lVou&&lVou.vou?lVou.vou:null;
+  const m=rc.mercadoId?CP.por("mercados",rc.mercadoId):(rc.mercado&&(rc.mercado.cnpj||rc.mercado.nome)?CP.garantirMercado(rc.mercado):(vou&&vou.mId?CP.por("mercados",vou.mId):null));
   if(rc.chave&&CP.comprasVivas().some(c=>c.chave===rc.chave))throw new Error("Esta nota já foi registrada.");
   const itens=rc.linhas.map(l=>{let pid=null;const it=l.itemId&&CP.por("itens",l.itemId);
     if(it&&it.produtoId)pid=it.produtoId;else pid=CP.garantirProduto(l.desc).id;
@@ -5874,6 +5887,7 @@ CP.salvarCompra=function(rc){const a=CP.analisar(rc);
   const total=a.total;const va=rc.pagamento==="va"?total:rc.pagamento==="misto"?Math.min(+rc.valorVA||0,total):0;
   // com chave de nota, o id é a própria chave: a mesma nota registrada em dois aparelhos (um sem sinal) vira UMA compra só ao juntar
   const c=CP.salvarReg("compras",{id:/^\d{44}$/.test(rc.chave||"")?"nf"+rc.chave:undefined,data:rc.data||CP.hoje(),mercadoId:m?m.id:"",listaId:rc.listaId||"",total,desconto:+rc.desconto||0,pagamento:rc.pagamento,valorVA:CP.r2(va),chave:rc.chave||"",origem:rc.origem,itens,quem:CP.eu().nome});
+  if(vou)c.vou=Object.assign({},vou);
   if(va>0&&rc.cartaoId&&ID_OK_CP(rc.cartaoId)){c.cartaoId=rc.cartaoId;}
   if(va>0&&Array.isArray(rc.cartoes)&&rc.cartoes.length)c.cartoes=rc.cartoes.filter(k=>k&&ID_OK_CP(k.id)&&+k.valor>0).map(k=>({id:k.id,valor:CP.r2(+k.valor)}));
   // lista: o que veio na nota fica "pego" com preço; o que não veio segue a escolha da conferência
@@ -6210,7 +6224,15 @@ function precoItemHtml(i){try{const R=precosDaLista(ui.lista);if(!R||R.estado!==
   if(!x.melhor)return`<div class="note cp-preco-item" style="margin:0">💲 sem preço nos sites agora</div>`;
   const m=x.melhor,o=m.o,q=+i.qtd||1;
   return`<div class="note cp-preco-item" style="margin:0">💲 mais barato: <b>${esc(m.rede)} ${F(o.preco)}</b> · ${esc(o.nome)}${o.porBase?" · "+F(o.porBase)+"/"+esc(o.base):""}${q!==1||m.porBase?` · para ${esc(fmtQtd(q))} ${esc(i.un||"un")}: <b>${F(m.v)}</b>${m.aprox?" (aprox.)":""}`:""}</div>`;}catch(e){return"";}}
-function blocoPrecos(l,pendN,origem){if(typeof BP==="undefined"||!BP.compararMercados)return"";
+// 🚗 Vou ao mercado: faixa com o plano escolhido (aparece com ou sem a análise aberta)
+function vouFaixa(l){const v=l&&l.vou;if(!v)return"";
+  return`<div class="card cp-vou" id="cpVou" role="status"><div class="flexbet"><b>🚗 Você vai no ${esc(v.rede)}</b><button class="btn cp-mini" aria-label="desfazer a escolha do mercado" onclick="BP.desfazerVou?BP.desfazerVou():CP.definirVou('${A(l.id)}',null)">desfazer</button></div>
+    <p class="note" style="margin:4px 0 0">Estimativa pelos preços dos sites: <b>${F(v.est)}</b> para ${CP.fmtNum(v.nTot,0)} ${v.nTot===1?"item":"itens"}${v.ideal<v.est-0.009?` (cada item no mais barato daria ${F(v.ideal)}, mas em mais de um mercado)`:""}. Depois que você registrar a nota, eu comparo com o que foi gasto de verdade.</p></div>`;}
+// linha por mercado: quantos itens ele tem, quantos ficam mais baratos e a estimativa (o resto no mais barato)
+function vouLinha(R,o){if(o.tipo!=="mercado")return"";let p=null;try{p=BP.planoMercado(R,o.rede);}catch(e){}if(!p||!p.n)return"";
+  return`<div class="note cp-vouinfo" style="margin:2px 0 0"><b>${CP.fmtNum(p.pct,0)}% dos itens ficam mais baratos aqui</b> (${CP.fmtNum(p.barato,0)} de ${CP.fmtNum(p.n,0)}). ${p.nFora?`${CP.fmtNum(p.nFora,0)} ${p.nFora===1?"item que não tem preço aqui entra":"itens que não têm preço aqui entram"} no mais barato de outro mercado (${F(p.totalFora)}). `:""}Estimativa: <b>${F(p.est)}</b>${p.aMais>=.01?` — ${F(p.aMais)} a mais do que pegar cada item no mais barato (${F(p.ideal)}), mas com menos paradas`:""}.</div>`;}
+function blocoPrecos(l,pendN,origem){return vouFaixa(origem==="proxima"?null:l)+blocoPrecos0(l,pendN,origem);}
+function blocoPrecos0(l,pendN,origem){if(typeof BP==="undefined"||!BP.compararMercados)return"";
   const prox=origem==="proxima",idc=prox?"cpPrecosProx":"cpPrecos",R=precosDaLista(prox?"proxima":l.id),chamar=prox?"BP.compararMercados('proxima')":"BP.compararMercados()";
   const topo=(extra)=>`<div class="flexbet"><span><b>💲 Comparar mercados</b><span class="note" style="margin:0;display:block">Onde comprar esta lista fica mais barato (consulta os sites; só quando você toca).</span></span>${extra}</div>`;
   const fechar=`<button class="btn cp-mini" aria-label="fechar a comparação de mercados" onclick="BP.limparPrecos()">✕</button>`;
@@ -6233,11 +6255,14 @@ function blocoPrecos(l,pendN,origem){if(typeof BP==="undefined"||!BP.compararMer
   const rot=o=>o.tipo==="misto"?"Plano misto ("+o.redes.map(esc).join(" + ")+"): cada item no mais barato":"Tudo no "+esc(o.rede);
   return`<div class="card" id="${idc}">${topo(`<span class="row"><button class="btn cp-mini" onclick="${chamar}">↻ de novo</button>${fechar}</span>`)}
     <p class="note" style="margin-top:0">Consultado ${min?"há "+CP.fmtNum(min,0)+" min":"agora"}. Preço do site pode ser diferente na loja; nada disto é gravado como compra.</p>
+    ${(()=>{const e=Object.entries(R.conta||{}).sort((a,b)=>b[1]-a[1]),nd=(R.dividido&&R.dividido.n)||0;if(prox||!e.length||!nd||(l&&l.vou))return"";const pc=Math.round(e[0][1]/nd*100);
+      return`<p id="cpOndeVai" style="margin:6px 0"><b>🚗 Onde você vai?</b> No ${esc(e[0][0])} ficam ${CP.fmtNum(pc,0)}% dos itens mais baratos. Escolha o mercado abaixo: o que ele não tem entra no mais barato de outro lugar, e depois da nota eu comparo a estimativa com o gasto.</p>`;})()}
     ${resumoConta?`<p style="margin:6px 0" id="cpResumoConta"><b>De ${CP.fmtNum(n,0)} ${n===1?"item":"itens"}, ${resumoConta} ${Object.keys(R.conta).length===1&&Object.values(R.conta)[0]===1?"fica mais barato":"ficam mais baratos"}.</b></p>`:`<p style="margin:6px 0">Nenhum site mostrou preço para os itens da lista agora.</p>`}
     ${R.opcoes.map(o=>`<div class="cp-linha cp-opcao ${o.chave===R.melhorOpcao?"melhor":""}"><div class="flexbet"><b>${rot(o)}</b>${o.chave===R.melhorOpcao?'<span class="pill teal">🏆 melhor</span>':""}</div>
       ${(()=>{const L=o.tipo==="misto"?(o.lojas||[]):(o.loja?[Object.assign({rede:o.rede},o.loja)]:[]);return L.length?`<div class="note cp-lojausada" style="margin:0">📍 ${L.map(l=>esc(l.nome)+(l.end?" ("+esc(l.end)+")":"")+" · "+CP.fmtNum(l.dist,1)+" km"+(l.n>1?" (a mais perto de "+CP.fmtNum(l.n,0)+")":"")).join("; ")}</div>`:"";})()}
       <div class="note" style="margin:0">${F(o.total)} em ${CP.fmtNum(o.achou,0)}/${CP.fmtNum(n,0)} itens${o.desloc?` + ${F(o.desloc)} de deslocamento${o.tipo==="misto"?" (as duas viagens)":""} = <b>${F(o.custo)} com deslocamento</b>`:""}${o.semDesloc?`<span style="color:#b45309">${o.desloc?" · ":" — "}${esc(BP.avisoSemDesloc(o.semDesloc))}</span>`:""}${o.aprox?` · ${CP.fmtNum(o.aprox,0)} aprox.`:""}${o.faltam?` · ${CP.fmtNum(o.faltam,0)} sem preço lá (não entram na soma)`:""}</div>
-      <div class="row" style="margin-top:4px">${R.escolhida===o.chave?'<span class="pill teal">✓ escolhida</span>':`<button class="btn cp-mini" onclick="BP.escolherOpcao('${A(o.chave)}')">Usar esta opção</button>`}</div></div>`).join("")}
+      ${prox?"":vouLinha(R,o)}
+      <div class="row" style="margin-top:4px">${R.escolhida===o.chave?'<span class="pill teal">✓ escolhida</span>':(!prox&&o.tipo==="mercado"?`<button class="btn cp-mini primary" onclick="BP.vouAoMercado('${A(o.rede)}')">🚗 Vou neste mercado</button>`:`<button class="btn cp-mini" onclick="BP.escolherOpcao('${A(o.chave)}')">Usar esta opção</button>`)}</div></div>`).join("")}
     ${R.escolhida?(prox?`<p class="note" role="status" id="cpEscolhida">✔ Opção escolhida. Ao tocar em “Criar esta lista”, cada item já nasce com o mercado e o preço de hoje.</p>`:`<p class="note" role="status" id="cpEscolhida">✔ Lista atualizada: cada item tem o mercado escolhido e o preço de hoje; a estimativa já usa esses preços. Para trocar o mercado de um item, toque no nome dele.</p>`):`<p class="note">Escolha uma opção para ${prox?"já criar a lista com mercado e preço":"atualizar a lista"} (ou ignore e siga como está).</p>`}
     ${(R.habitual||[]).length?`<div id="cpHabitual" class="cp-habitual"><b>💡 Preço fora do habitual</b><span class="note" style="margin:0;display:block">Mais barato em outro mercado do que o último que você pagou (comparação lado a lado):</span>${R.habitual.map(h=>`<div class="cp-linha"><b>${esc(h.nome)}</b>: ${F(h.dif)} a menos no ${esc(h.rede)} do que você pagou no ${esc(h.ultMercado)} <span class="note" style="margin:0">(${F(h.hoje)} hoje × ${F(h.antes)}${h.data?" em "+esc(dataBR(h.data)):""})</span></div>`).join("")}</div>`:""}
     ${R.semResultado.length?`<p class="note">Sem preço em nenhum site (contam à parte): ${R.semResultado.map(id=>esc(nome(id))).filter(Boolean).join(", ")}.</p>`:""}
@@ -6365,7 +6390,7 @@ function telaConferir(){
       <ol style="margin:4px 0 8px;padding-left:20px"><li>Toque em <b>Abrir a nota</b> (abre a página da Sefaz).</li><li>Selecione tudo e copie.</li><li>Volte aqui e toque em <b>Colar o que copiei</b>.</li></ol>
       <div class="row"><a class="btn" href="${esc(rc.link)}" target="_blank" rel="noopener noreferrer">🧾 Abrir a nota</a><button class="btn primary" id="cpColarCopiado" onclick="CP.colarCopiado()">📋 Colar o que copiei</button></div></div>`:""}
   </div>
-  <div id="cpPassou">${passouHtml(rc,an)}</div>
+  <div id="cpPassou">${passouTudo(rc,an)}</div>
   <div class="card"><h3>Itens ${rc.origem==="nfce"?"da nota":"comprados"} (${rc.linhas.length})</h3>
     ${rc.linhas.map((ln,k)=>`<div class="cp-linha ${ln.itemId?"":"extra"}">
       <div class="cp-ldesc"><b>${esc(ln.desc)}</b>${ln.itemId?(ln.conf<.8?' <span class="pill">confira</span>':' <span class="pill teal">da lista</span>'):' <span class="pill rose">a mais</span>'}</div>
@@ -6432,6 +6457,17 @@ function passouHtml(rc,an){if(!(an.previsto>0))return rc.listaId?`<div class="ca
     <div class="${cor}" style="margin-top:4px"><b>${ab?"Passou "+F(an.passou):an.passou<0?"Ficou "+F(-an.passou)+" abaixo":"Bateu certinho"}${pct}</b></div>
     ${parte.length?`<p class="note" style="margin:4px 0 0">Por quê: ${esc(parte.join(" · "))}.</p>`:""}
     ${an.extras.length&&an.naoAchados.length?`<p class="note" style="margin:4px 0 0">⚠ ${an.extras.length} linha(s) da nota ficaram “a mais” e ${an.naoAchados.length} item(ns) da lista ficaram sem nota. Pode ser o mesmo produto com nome diferente: use “ligar” na linha, ou escolha o item da lista no seletor dela.</p>`:""}</div>`;}
+function vouHtml(rc,an){const l=rc&&rc.listaId&&CP.por("listas",rc.listaId),v=l&&l.vou;if(!v)return"";
+  // compara só o que veio na nota: estimativa do plano para cada item da lista × o que a nota cobrou por ele
+  const m=v.itens||{};let est=0,pago=0,nv=0;(rc.linhas||[]).forEach(x=>{if(x.itemId&&m[x.itemId]!=null){est+=m[x.itemId];pago+=(+x.vTotal)||((+x.vUnit||0)*(+x.qtd||1));nv++;}});
+  est=CP.r2(est);pago=CP.r2(pago);const dif=CP.r2(pago-est),ab=dif>0.009,igual=Math.abs(dif)<=0.009,cor=ab?"rose":"teal";
+  const nao=(an.naoAchados||[]).filter(i=>m[i.id]!=null),estNao=CP.r2(nao.reduce((t,i)=>t+m[i.id],0));
+  if(!nv)return`<div class="card cp-vouconf" id="cpVouConf"><b>🚗 Você foi ao ${esc(v.rede)}</b><p class="note" style="margin:4px 0 0">Nenhum item desta nota é da lista com preço estimado, então não dá para comparar com a estimativa de ${F(v.est)}.</p></div>`;
+  return`<div class="card cp-vouconf" id="cpVouConf"><b>🚗 Você foi ao ${esc(v.rede)}: estimativa × nota</b>
+    <p style="margin:4px 0 0">Dos itens da lista que vieram (${CP.fmtNum(nv,0)}): estimativa <b>${F(est)}</b> · nota <b>${F(pago)}</b></p>
+    <div class="${cor}" style="margin-top:2px"><b>${igual?"Bateu com a estimativa":ab?"Gastou "+F(dif)+" a mais que o previsto":"Gastou "+F(-dif)+" a menos que o previsto"}</b>${est>0&&!igual?" ("+(ab?"+":"")+CP.fmtNum(dif/est*100,1)+"%)":""}</div>
+    <p class="note" style="margin:4px 0 0">${an.extras.length?`Fora da lista: ${F(an.somaExtras)} (não entra na conta acima). `:""}${nao.length?`${CP.fmtNum(nao.length,0)} ${nao.length===1?"item da lista não veio":"itens da lista não vieram"} (estimados em ${F(estNao)}). `:""}Plano todo: estimativa ${F(v.est)}${v.ideal<v.est-0.009?`; cada item no mais barato daria ${F(v.ideal)}`:""}. O preço do site pode ser diferente do da loja.</p></div>`;}
+const passouTudo=(rc,an)=>vouHtml(rc,an)+passouHtml(rc,an);
 function ligarHtml(rc,k){let it=null;try{it=CP.sugestaoLigar(rc,k);}catch(e){}return it?`<button class="btn cp-mini" aria-label="ligar ${esc(rc.linhas[k].desc)} ao item ${esc(it.nome)} da lista" onclick="CP.rcLinha(${k},'itemId','${A(it.id)}')">🔗 é “${esc(it.nome)}” da lista?</button>`:"";}
 CP.rasc=()=>rasc;
 CP.rc=function(k,v){if(!rasc)return;rasc[k]=v;gravarRasc();CP.render();};
@@ -6441,7 +6477,7 @@ let tRasc=null;
 function gravarRascLogo(){clearTimeout(tRasc);tRasc=setTimeout(gravarRasc,300);}
 function atualizarTotais(){if(!rasc||rasc.etapa==="fonte")return;
   rasc.linhas.forEach((l,k)=>{const e=$("cpLT"+k);if(e)e.textContent=F(l.vTotal);});
-  const an=CP.analisar(rasc);const ta=$("cpResA"),tb=$("cpResB"),ti=$("cpTotalIn");if(ta)ta.innerHTML=resumoA(an);if(tb)tb.innerHTML=resumoB(rasc,an);const tp=$("cpPassou");if(tp)tp.innerHTML=passouHtml(rasc,an);if(ti&&ti.placeholder!==undefined)ti.placeholder=CP.fmtNum(an.soma,2);
+  const an=CP.analisar(rasc);const ta=$("cpResA"),tb=$("cpResB"),ti=$("cpTotalIn");if(ta)ta.innerHTML=resumoA(an);if(tb)tb.innerHTML=resumoB(rasc,an);const tp=$("cpPassou");if(tp)tp.innerHTML=passouTudo(rasc,an);if(ti&&ti.placeholder!==undefined)ti.placeholder=CP.fmtNum(an.soma,2);
   const v=$("cpResVA");if(v){v.innerHTML=cardVR(vaDe(rasc,an),rasc.cartaoId,rasc.data);}
   const cx=$("cpCaixa");if(cx)cx.innerHTML=caixaHtml(rasc);}
 CP.rcDig=function(i,k,txt,el){const l=rasc&&rasc.linhas[i];if(!l)return;l[k]=CP.numBR(txt);if(el&&el.classList&&k==="vUnit"){el.classList.toggle("sem-preco",!(+l.vUnit>0));if(+l.vUnit>0)el.removeAttribute("aria-invalid");else el.setAttribute("aria-invalid","true");}l.vTotal=CP.r2((+l.qtd||0)*(+l.vUnit||0));gravarRascLogo();atualizarTotais();};
@@ -7546,6 +7582,22 @@ BP.escolherOpcao=function(chave){const R=st.precosLista;if(!R||R.estado!=="ok")r
     const rede=chave==="misto"?(x.melhor&&x.melhor.rede):chave,b=rede&&x.por[rede];if(!b)return;
     const m=idDe(rede);if(!m)return;CP.definirMercadoItem(id,m);CP.definirPrecoRef(id,b.unit,rede);n++;});
   R.escolhida=chave;CP.gravar();try{CP.render();}catch(e){}return n;};
+// ---------- 🚗 Vou ao mercado: o mercado escolhido, o que ele tem, o resto no mais barato, e a estimativa para comparar com a nota ----------
+// Só lê a análise já feita (R.itens[id].por[rede] e .melhor); nada vira compra. Itens sem preço em nenhum site ficam de fora.
+BP.planoMercado=function(R,rede){if(!R||R.estado!=="ok"||!R.itens)return null;
+  const o={rede,n:0,noMercado:0,barato:0,totalNo:0,totalFora:0,nFora:0,foraIds:[],porItem:{}};
+  (R.analisados||[]).forEach(id=>{const x=R.itens[id];if(!x||!x.melhor)return;o.n++;const b=x.por&&x.por[rede];
+    if(b){o.noMercado++;o.porItem[id]=b.v;o.totalNo=CP.r2(o.totalNo+b.v);if(b.v<=x.melhor.v+0.009)o.barato++;}
+    else{o.nFora++;o.foraIds.push(id);o.porItem[id]=x.melhor.v;o.totalFora=CP.r2(o.totalFora+x.melhor.v);}});
+  o.est=CP.r2(o.totalNo+o.totalFora);o.ideal=CP.r2((R.dividido&&R.dividido.total)||0);o.aMais=CP.r2(Math.max(0,o.est-o.ideal));
+  o.pct=o.n?Math.round(o.barato/o.n*100):0;return o;};
+BP.vouAoMercado=function(rede){const R=st.precosLista;if(!R||R.estado!=="ok"||R.origem==="proxima"||!R.listaId)return false;
+  const pl=BP.planoMercado(R,rede);if(!pl||!pl.n)return false;
+  BP.escolherOpcao(rede); // põe mercado e preço de hoje nos itens que ele tem
+  const mId=CP.mercadoDaRede(rede);
+  CP.definirVou(R.listaId,{rede,mId,est:pl.est,ideal:pl.ideal,n:pl.noMercado,nTot:pl.n,pct:pl.pct,d:CP.hoje(),itens:pl.porItem});
+  try{CP.render();}catch(e){}return true;};
+BP.desfazerVou=function(){const R=st.precosLista,lid=R&&R.listaId;if(lid)CP.definirVou(lid,null);if(R)R.escolhida=null;try{CP.render();}catch(e){}};
 BP.limparPrecos=function(){st.precosLista=null;try{CP.render();}catch(e){}};
 
 // ---------- tela ----------
