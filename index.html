@@ -4039,7 +4039,7 @@ const FB_DOC="casas/principal";
 // Versão do app/formato. Vai no documento da nuvem e as REGRAS do Firestore exigem v >= esta versão
 // para gravar: apps antigos (ainda abertos em algum aparelho) não conseguem mais sobrescrever os
 // dados. Se a nuvem tiver uma versão MAIOR que a deste app, ele para de gravar e pede para recarregar.
-const APP_VERSAO_TXT="2026.12.23-5";
+const APP_VERSAO_TXT="2026.12.23-6";
 // número inteiro da versão, tirado do texto: "2026.10.02-9" → 2026100209 (sobe a cada publicação)
 const APP_VERSAO=(t=>{const m=t.match(/^(\d{4})\.(\d{2})\.(\d{2})-(\d+)$/);return m?+(m[1]+m[2]+m[3]+m[4].padStart(2,"0")):0;})(APP_VERSAO_TXT);
 marcarVersaoLocal();
@@ -6020,7 +6020,7 @@ function emojiDe(i){let p=null;try{p=i.produtoId&&CP.por("produtos",i.produtoId)
   const n=CP.norm(i.nome);const m=EMO_PROD.find(([rx])=>rx.test(n));return m?m[1]:"";}
 const emoSec=s=>EMO_SEC[s]||"";
 const qtdTxt=q=>{q=+q||0;return q.toLocaleString("pt-BR",{maximumFractionDigits:3});};
-const ui={aba:"lista",lista:null,editando:null,mostrarPegos:true,mes:null,lm:null,lst:"todas",sel:{},cmpA:null,cmpB:null,filtroPreco:"",abertoPreco:null,colar:false};
+const ui={aba:"lista",lista:null,editando:null,mostrarPegos:true,mes:null,lm:null,lst:"todas",sel:{},cmpA:null,cmpB:null,filtroPreco:"",abertoPreco:null,rep:null,colar:false};
 CP.ui=ui;
 const CHAVE_RASC=KEY+"__compras_rasc";
 // a conferência em andamento guardada no aparelho só vale se tiver o formato certo (qualquer outra coisa é descartada)
@@ -6070,7 +6070,7 @@ CP.render=function(){const el=$("cpApp");if(!el||!listaAberta())return;
   const guarda=guardarTela(el);
   const abas=[["lista","🛒 Lista"],["listas","📋 Listas"],["historico","🧾 Histórico"],["meses","📊 Meses"],["precos","🏷️ Preços"],["mercados","📍 Mercados"],["ajustes","⚙️ Ajustes"]];
   let corpo="";
-  try{corpo=rasc&&ui.aba==="conferir"?telaConferir():({lista:telaLista,listas:telaListas,historico:telaHistorico,meses:telaMeses,precos:telaPrecos,mercados:telaMercados,ajustes:telaAjustes}[ui.aba]||telaLista)();}
+  try{corpo=ui.rep&&(ui.aba==="listas"||ui.aba==="historico")&&CP.itensParaRepetir(ui.rep.tipo,ui.rep.id).length?telaRepetir():rasc&&ui.aba==="conferir"?telaConferir():({lista:telaLista,listas:telaListas,historico:telaHistorico,meses:telaMeses,precos:telaPrecos,mercados:telaMercados,ajustes:telaAjustes}[ui.aba]||telaLista)();}
   catch(e){corpo=`<div class="card"><b style="color:#be123c">Erro ao desenhar esta tela:</b> ${esc(e.message)}</div>`;}
   let avisos="";try{avisos=avisosTopo();}catch(e){}
   el.innerHTML=`<div class="cp-topo"><button class="icone-btn" title="Voltar ao início" aria-label="Voltar ao início" onclick="HUB.mostrar()">⌂</button>
@@ -6097,7 +6097,7 @@ function restaurarTela(g){if(!g||g.aba!==ui.aba)return;
   if(g.ancora){const e=document.querySelector('[data-ancora="'+String(g.ancora.id).replace(/["\\]/g,"")+'"]');if(e&&window.scrollBy){const d=e.getBoundingClientRect().top-g.ancora.top;if(Math.abs(d)>1)window.scrollBy(0,d);}}
   else if(g.y&&window.scrollTo&&(window.scrollY||0)!==g.y)window.scrollTo(0,g.y);}
 CP.olho=function(){try{toggleOlho();}catch(e){}CP.render();};
-CP.irAba=function(a){ui.aba=a;if(a==="ajustes"){try{CP.publicarUso();}catch(e){}}if(a!=="conferir"&&a!=="lista")ui.editando=null;CP.render();if(window.scrollTo)window.scrollTo(0,0);};
+CP.irAba=function(a){ui.aba=a;ui.rep=null;if(a==="ajustes"){try{CP.publicarUso();}catch(e){}}if(a!=="conferir"&&a!=="lista")ui.editando=null;CP.render();if(window.scrollTo)window.scrollTo(0,0);};
 CP.aoStatus=function(){if(typeof HUB!=="undefined"&&HUB.atual&&HUB.atual()==="hub"&&CP.sync.status!=="sincronizando"){try{HUB.mostrar(true,true);}catch(e){}return;} // fim do ciclo com a tela inicial aberta: ela se atualiza
   const e=$("cpSync");if(e)e.textContent=CP.textoSync();const v=$("cpVivo");if(v){const x=CP.estadoVivo();v.textContent=x.txt;v.className="cp-ao-vivo"+(x.ok?"":" off");}};
 CP.aoReceber=function(){if(HUB.atual()==="lista")CP.renderFundo();else if(HUB.atual()==="hub")HUB.mostrar(true,true);};
@@ -6585,7 +6585,7 @@ function telaListas(){const todas=CP.vivos("listas"),atual=CP.ymAtual();
     return `<div class="card"><div class="flexbet"><h3 style="margin:0">${DSEM[dd.getDay()]}, ${dataBR(d)} <span class="note" style="margin:0">· ${dl.length} lista${dl.length===1?"":"s"}</span></h3><label class="note" style="margin:0;display:flex;align-items:center;gap:6px;min-height:44px"><input type="checkbox" ${todos?"checked":""} onchange="CP.selDiaListas('${d}',this.checked)" aria-label="Selecionar todas deste dia"> dia todo</label></div>
     ${dl.map((l,k)=>{const its=CP.itensDa(l.id),pg=its.filter(i=>i.estado==="pego").length,fa=its.filter(i=>i.estado==="faltou").length,h=horaDe(l),ab=l.status!=="fechada";
       return `<div class="cp-lin" style="padding:6px 0;border-top:1px solid var(--border,#e2e8f0)"><div class="flexbet"><label style="display:flex;align-items:center;gap:8px;min-height:44px;flex:1"><input type="checkbox" ${ui.sel[l.id]?"checked":""} onchange="CP.selLista('${A(l.id)}',this.checked)" aria-label="Selecionar ${esc(l.nome)}"><span><b>${esc(l.nome)}</b><br><span class="note" style="margin:0">${dl.length>1?(k+1)+"ª do dia · ":""}${h?h+" · ":""}${ab?'<span class="pill teal">aberta</span>':'<span class="pill">fechada'+(l.fechada?" em "+dataBR(l.fechada):"")+'</span>'} · ${l.arquivada&&!its.length?"arquivada (itens apagados)":its.length+" itens"}${its.length?` · ${pg} pegos`:""}${fa?` · ${fa} faltaram`:""}</span></span></label>
-      <span class="row"><button class="btn cp-mini" aria-label="Renomear ${esc(l.nome)}" onclick="CP.renomearListaDe('${A(l.id)}')">✏️</button>${ab?`<button class="btn cp-mini" onclick="CP.fecharLista('${A(l.id)}')">fechar</button>`:""}<button class="btn cp-mini" onclick="CP.abrirListaDe('${A(l.id)}')">${ab?"abrir":"reabrir"}</button><button class="btn cp-mini danger" aria-label="Excluir ${esc(l.nome)}" onclick="CP.excluirListas(['${A(l.id)}'])">🗑</button></span></div></div>`;}).join("")}</div>`;};
+      <span class="row">${its.length?`<button class="btn cp-mini" onclick="CP.repetir('lista','${A(l.id)}')">🔁 repetir</button>`:""}<button class="btn cp-mini" aria-label="Renomear ${esc(l.nome)}" onclick="CP.renomearListaDe('${A(l.id)}')">✏️</button>${ab?`<button class="btn cp-mini" onclick="CP.fecharLista('${A(l.id)}')">fechar</button>`:""}<button class="btn cp-mini" onclick="CP.abrirListaDe('${A(l.id)}')">${ab?"abrir":"reabrir"}</button><button class="btn cp-mini danger" aria-label="Excluir ${esc(l.nome)}" onclick="CP.excluirListas(['${A(l.id)}'])">🗑</button></span></div></div>`;}).join("")}</div>`;};
   return `<div class="card"><div class="flexbet"><select aria-label="Mês" onchange="CP.ui.lm=this.value;CP.render()">${meses.map(m=>`<option value="${m}" ${m===ui.lm?"selected":""}>${lblMes(m)}</option>`).join("")}</select><button class="btn primary" onclick="CP.criarLista(true)">+ nova lista</button></div>
     <div class="row" style="margin-top:8px">${chip("todas","Todas")}${chip("abertas","Abertas")}${chip("fechadas","Fechadas")}<label class="note" style="margin:0;display:flex;align-items:center;gap:6px;min-height:44px"><input type="checkbox" ${ls.length&&nSel===ls.length?"checked":""} onchange="CP.selTudoListas(this.checked)" aria-label="Selecionar todas do mês"> todas do mês</label></div>
     <p class="note" style="margin:6px 0 0">${ls.length} lista(s) em ${lblMes(ui.lm)}. Marque as que quer analisar ou excluir.</p>
@@ -6605,11 +6605,31 @@ function telaHistorico(){const meses=CP.mesesComCompras();const atual=CP.ymAtual
       <div class="note" style="margin:0">${(c.itens||[]).length} itens${ex.length?` · ${ex.length} a mais (${F(ex.reduce((s,x)=>s+(+x.vTotal||0),0))})`:""}${c.quem?" · por "+esc(c.quem):""}${c.origem==="nfce"?" · nota fiscal":""}</div></summary>
     <table style="margin-top:6px"><tr><th>Item</th><th class="n">Qtd</th><th class="n">Unit.</th><th class="n">Total</th></tr>${(c.itens||[]).map(x=>`<tr><td>${esc(x.desc)}${x.extra?' <span class="pill rose">a mais</span>':""}</td><td class="n">${esc(fmtQtd(x.qtd))}</td><td class="n">${F(x.vUnit)}</td><td class="n">${F(x.vTotal)}</td></tr>`).join("")}</table>
     ${c.desconto?`<p class="note">Descontos: ${F(c.desconto)}</p>`:""}${c.pagamento==="misto"?`<p class="note">VA: ${F(c.valorVA)} · outro: ${F(CP.totalCompra(c)-c.valorVA)}</p>`:""}
-    <div class="row" style="margin-top:8px"><button class="btn danger" onclick="CP.apagarCompra('${A(c.id)}')">apagar esta compra</button></div></details>`;}).join("")||`<div class="card"><p class="note">Nenhuma compra registrada em ${lblMes(ui.mes)}.</p></div>`}
+    <div class="row" style="margin-top:8px"><button class="btn primary" onclick="CP.repetir('compra','${A(c.id)}')">🔁 Repetir esta compra</button><button class="btn danger" onclick="CP.apagarCompra('${A(c.id)}')">apagar esta compra</button></div></details>`;}).join("")||`<div class="card"><p class="note">Nenhuma compra registrada em ${lblMes(ui.mes)}.</p></div>`}
   ${fechadas.length?`<div class="card"><h3>Listas anteriores</h3>${fechadas.map(l=>{const its=CP.itensDa(l.id);const f=its.filter(i=>i.estado==="faltou").length,o=its.filter(i=>i.estado==="outroMercado").length;
-    return `<div class="flexbet cp-lin"><span>${esc(l.nome)} <span class="note" style="margin:0">${dataBR(l.fechada||l.criada)}</span></span><span class="note" style="margin:0">${l.arquivada&&!its.length?"arquivada (itens apagados)":its.length+" itens"}${f?` · ${f} faltaram`:""}${o?` · ${o} em outro mercado`:""} <a href="#" onclick="CP.reabrirLista('${A(l.id)}');return false">reabrir</a></span></div>`;}).join("")}</div>`:""}`;}
+    return `<div class="flexbet cp-lin"><span>${esc(l.nome)} <span class="note" style="margin:0">${dataBR(l.fechada||l.criada)}</span></span><span class="note" style="margin:0">${l.arquivada&&!its.length?"arquivada (itens apagados)":its.length+" itens"}${f?` · ${f} faltaram`:""}${o?` · ${o} em outro mercado`:""} ${its.length?`<a href="#" onclick="CP.repetir('lista','${A(l.id)}');return false">repetir</a> · `:""}<a href="#" onclick="CP.reabrirLista('${A(l.id)}');return false">reabrir</a></span></div>`;}).join("")}</div>`:""}`;}
 CP.apagarCompra=function(id){if(!confirm("Apagar esta compra do histórico?"))return;CP.apagar("compras",id);CP.precisaAnos=true;CP.gravar();CP.render();};
 CP.reabrirLista=function(id){const l=CP.por("listas",id);if(!l)return;l.status="aberta";CP.salvarReg("listas",l);CP.gravar();ui.lista=id;CP.irAba("lista");};
+
+// ---------- REPETIR (lista antiga ou compra): a origem não muda; a lista nova nasce sem mercado nem preço (são os de hoje) ----------
+CP.itensParaRepetir=function(tipo,id){const o=CP.por(tipo==="compra"?"compras":"listas",id);if(!o||o._del)return[];
+  const nomeP=x=>{const p=x.produtoId&&CP.por("produtos",x.produtoId);return String(p&&!p._del&&p.nome||x.desc||x.nome||"");};
+  const un=u=>{const t=String(u||"").toLowerCase();return t==="l"||t==="lt"?"L":["kg","g","pct","cx","dz"].includes(t)?t:"un";};
+  const src=tipo==="compra"?(o.itens||[]).map(x=>({nome:nomeP(x),qtd:+x.qtd||1,un:un(x.un),fora:!!x.extra&&CP.destinoExtra(x)==="so-compra"}))
+    :CP.itensDa(id).map(i=>({nome:i.nome,qtd:+i.qtd||1,un:i.un||"un",fora:false}));
+  const m=new Map();src.forEach(x=>{const k=x.nome.toLowerCase()+"|"+x.un,ja=m.get(k);if(ja){ja.qtd=Math.round((ja.qtd+x.qtd)*1000)/1000;ja.fora=ja.fora&&x.fora;}else if(x.nome)m.set(k,Object.assign({k},x));});
+  return[...m.values()];};
+CP.repetir=function(tipo,id){const fora={};CP.itensParaRepetir(tipo,id).forEach(x=>{if(x.fora)fora[x.k]=1;});ui.rep={tipo,id,fora};CP.render();if(window.scrollTo)window.scrollTo(0,0);};
+CP.repetirFechar=function(){ui.rep=null;CP.render();};
+CP.repetirMarca=function(n,v){const x=ui.rep&&CP.itensParaRepetir(ui.rep.tipo,ui.rep.id)[n];if(!x)return;if(v)delete ui.rep.fora[x.k];else ui.rep.fora[x.k]=1;CP.render();};
+CP.repetirCriar=function(){const r=ui.rep;if(!r)return;const its=CP.itensParaRepetir(r.tipo,r.id).filter(x=>!r.fora[x.k]);if(!its.length)return;
+  const l=CP.novaLista();its.forEach(x=>CP.addItem(l.id,x.nome,x.qtd,x.un));CP.gravar();ui.lista=l.id;CP.irAba("lista");toast("✔ Lista nova com "+its.length+(its.length===1?" item":" itens"));try{BP.autoPreco(l.id);}catch(e){}};
+function telaRepetir(){const r=ui.rep,o=CP.por(r.tipo==="compra"?"compras":"listas",r.id),its=CP.itensParaRepetir(r.tipo,r.id),n=its.filter(x=>!r.fora[x.k]).length;
+  return `<div class="card" id="cpRepetir"><button class="btn cp-mini" onclick="CP.repetirFechar()">← voltar</button>
+    <h3 style="margin-top:10px">🔁 ${esc(r.tipo==="compra"?"Compra de "+dataBR(o.data)+" · "+CP.nomeMercado(o.mercadoId):o.nome)}</h3>
+    <p class="note">Desmarque o que não quer. A antiga não muda, e a lista nova busca os preços de hoje.</p>
+    <button class="btn primary" id="cpRepCriar" style="width:100%;min-height:48px;margin-bottom:6px" ${n?"":"disabled"} onclick="CP.repetirCriar()">Criar lista com ${n} ${n===1?"item":"itens"}</button>
+    ${its.map((x,k)=>`<label class="cp-lin" style="display:flex;align-items:center;gap:10px;min-height:44px"><input type="checkbox" style="accent-color:#0f766e" ${r.fora[x.k]?"":"checked"} onchange="CP.repetirMarca(${k},this.checked)"><span style="flex:1">${esc(x.nome)}</span><span class="note" style="margin:0">${esc(fmtQtd(x.qtd))} ${esc(x.un)}</span></label>`).join("")}</div>`;}
 
 // ---------- MESES (comparar) ----------
 function telaMeses(){const ms=CP.mesesComCompras();const at=CP.ymAtual();
