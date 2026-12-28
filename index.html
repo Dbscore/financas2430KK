@@ -350,17 +350,20 @@ let avisoCorrompido=null; // setado se o load() precisou recuperar de um JSON co
 // que está lá for diferente, outra janela/aba do app gravou no meio — ver absorverOutraAba().
 let lsConhecido=null;
 let state=load();
+// O que está no aparelho sumiu ou não dá para ler: o app abre vazio. Esse vazio NÃO é uma edição — sem a cópia da
+// última sincronização, a nuvem vence a junção (com ela, a folha, as metas e os parcelamentos iam zerados para a nuvem).
+function esquecerBase(){try{localStorage.removeItem(KEY+"__base");}catch(e){}}
 function load(){
   try{
     const s=localStorage.getItem(KEY);lsConhecido=s;
-    if(!s)return JSON.parse(JSON.stringify(DEFAULT));
+    if(!s){esquecerBase();return JSON.parse(JSON.stringify(DEFAULT));}
     let parsed;
     try{parsed=JSON.parse(s);}
     catch(eParse){
       // JSON corrompido: NUNCA sobrescrever — guarda uma cópia à parte e avisa.
       const chaveBkp=KEY+"__corrompido_"+new Date().toISOString().slice(0,19).replace(/[:T]/g,"-");
       try{localStorage.setItem(chaveBkp,s);}catch(e2){}
-      avisoCorrompido=chaveBkp;
+      avisoCorrompido=chaveBkp;esquecerBase();
       return JSON.parse(JSON.stringify(DEFAULT));
     }
     return migrarEstado(parsed);
@@ -373,8 +376,9 @@ function load(){
 function renderAvisoCorrompido(){
   if(!avisoCorrompido)return"";
   const chave=avisoCorrompido;
+  const volta=typeof syncAtivo==="function"&&syncAtivo()?`<p class="note">A conta está ligada: os seus dados voltam da nuvem na próxima sincronização. Espere antes de editar.</p>`:"";
   return `<div class="card" style="border-color:var(--rose);background:#fff1f2">
-    <h3 style="color:var(--rose)">⚠️ Não consegui ler seus dados salvos</h3>
+    <h3 style="color:var(--rose)">⚠️ Não consegui ler seus dados salvos</h3>${volta}
     <p class="note">O painel abriu <b>vazio</b> de propósito, para não arriscar apagar nada. Os dados antigos (possivelmente corrompidos) ficaram guardados em outra chave do seu navegador${chave.startsWith("erro:")?"":" (<code>"+chave+"</code>)"} e <b>não foram sobrescritos</b> — se você salvar algo agora, confirme antes se não quer tentar recuperá-los.</p>
     <p class="note">Se tiver um backup exportado (.json), importe pela aba Backup. Avise quem mantém o painel para investigar essa chave antes de continuar usando.</p>
     <button class="btn" onclick="avisoCorrompido=null;render()">Entendi, continuar</button>
@@ -3075,9 +3079,10 @@ const AS=(()=>{
   const zero=()=>({aba:"visao",meses:12,extra:0,quitar:{},banco:{},desc:{},tirar:{},lugar:0,renda:0,troca:"",
     A:{nome:"Opção A",mensal:0,anual:0},B:{nome:"Opção B",mensal:0,anual:0},
     c:{div:"",n:"",v:"",desc:"",valor:"",tenho:"",juros:"",rende:""}, // c = "vale quitar?"
-    guardado:"",venda:"",liquido:false,dec:[]}); // dec = decisões guardadas (só neste aparelho)
+    guardado:"",venda:"",liquido:false,sem13:false,dec:[],
+    q:{alvos:{},desc:"",tenho:"",sobrar:""}}); // q = "quitar tudo/o carro"; dec = decisões guardadas (só neste aparelho)
   let u=zero(),entendi="",abertos={}; // abertos = quais passos a pessoa deixou abertos
-  try{const g=JSON.parse(localStorage.getItem(CH));if(g&&typeof g==="object")u=Object.assign(u,g);if(!Array.isArray(u.dec))u.dec=[];}catch(e){}
+  try{const g=JSON.parse(localStorage.getItem(CH));if(g&&typeof g==="object")u=Object.assign(u,g);if(!Array.isArray(u.dec))u.dec=[];u.q=Object.assign(zero().q,u.q);}catch(e){}
   const guarda=()=>{try{localStorage.setItem(CH,JSON.stringify(u));}catch(e){}};
   const num=v=>{const n=typeof v==="number"?v:numBR(v);return isFinite(n)?n:0;};
   const media=a=>a.length?a.reduce((s,v)=>s+v,0)/a.length:0;
@@ -3106,16 +3111,32 @@ const AS=(()=>{
     futurosEm(ym).forEach(f=>{if(!nomes.has(f.nome)&&+f.valor>0)out.push({id:"c:"+f.nome,nome:f.nome,valor:+f.valor,cat:catOf(f.nome)});});
     Object.entries(diaADia()).forEach(([c,v])=>{if(v>0)out.push({id:"d:"+c,nome:c,valor:r2(v),dia:true,cat:c});});
     return out;}
-  function rendaDoMes(ym){if(num(u.renda)>0)return num(u.renda);const r=ref();if(!r)return 0;const M=meses().find(x=>x.ym===ym);
-    if(M&&M.ym>r.ym&&renda(M)>0)return renda(M);return r2(+r.salario||0);}
+  const mesPreenchido=ym=>{const r=ref(),M=meses().find(x=>x.ym===ym);return!(num(u.renda)>0)&&r&&M&&M.ym>r.ym&&renda(M)>0?M:null;};
+  function rendaDoMes(ym){if(num(u.renda)>0)return num(u.renda);const M=mesPreenchido(ym);if(M)return renda(M);const r=ref();if(!r)return 0;
+    return r2(+(r._salarioPreFerias!=null?r._salarioPreFerias:r.salario)||0);} // mês com férias aplicadas não serve de salário normal
+
+  // ---------- 13º e férias: as mesmas contas da aba Férias, sem somar de novo o que já foi aplicado no mês ----------
+  const custoViagem=f=>{if(f.envelope&&f.envelope.teto!=null)return+f.envelope.teto||0;const p=f.viagem&&(f.viagem.planos||[]).length?planoAtivo(f):null;return p?custoPlano(p,f):0;};
+  function eventos(ym){const out=[];if(u.sem13||!(+state.folha.bruto>0))return out;
+    const M=mesPreenchido(ym),ano=ym.slice(0,4),lista=(state.ferias||[]).filter(f=>f.inicio),doAno=lista.filter(f=>f.inicio.slice(0,4)===ano);
+    const aplicado=!!M&&lista.some(f=>+((f.aplicado||{})[ym])>0); // o Extra do mês já traz recibo e 13º
+    const poe=(t,v,fixo)=>{if(Math.abs(v)>0.005)out.push({t,v:r2(v),fixo});};
+    if(!aplicado){const c=calc13(doAno.find(f=>f.adiantar13)||doAno[0]||{inicio:ano+"-06-01"});
+      if(ym===c.ymParc1&&!c.adiantou)poe("13º, 1ª parcela",c.parc1);if(ym===c.ymParc2)poe("13º, 2ª parcela",c.parc2);}
+    lista.forEach(f=>{const l=linhaDoTempoFerias(f).find(x=>x.ymPag===ym);if(!l)return;
+      if(!aplicado){poe("recibo de férias",l.pagFerias);poe(l.extraNome||"extra das férias",l.extraValor);}
+      if(!(M&&M._salarioPreFerias!=null))poe("salário menor pelas férias",-l.buraco);
+      if(ym===calcFerias(f).mesPagamento)poe("viagem das férias",-custoViagem(f),true);});
+    return out;}
   // op: tirar {id:1} · quitar {conta:nº de últimas parcelas pagas hoje} · gasto (R$ por mês a mais) · fator (renda × fator)
   function projetar(op){op=op||{};const hj=mesAtualYm(),out=[];
     for(let k=1;k<=(op.meses||horizonte());k++){const ym=ymAdd(hj,k);let its=itensDoMes(ym);
       if(op.tirar)its=its.filter(i=>!op.tirar[i.id]);
       if(op.quitar)its=its.filter(i=>{const n=i.parc&&op.quitar[i.nome];return!n||ym<=ymAdd(parcelaInfo(i.nome,hj).fim,-n);});
-      const rd=r2(rendaDoMes(ym)*(op.fator||1)),gasto=r2(soma(its.map(i=>i.valor))+(+op.gasto||0));
-      out.push({ym,renda:rd,gasto,sobra:r2(rd-gasto),its});}
+      const ev=eventos(ym),viagem=-soma(ev.filter(e=>e.fixo).map(e=>e.v)),rd=r2((rendaDoMes(ym)+soma(ev.filter(e=>!e.fixo).map(e=>e.v)))*(op.fator||1)-viagem),gasto=r2(soma(its.map(i=>i.valor))+(+op.gasto||0));
+      out.push({ym,renda:rd,gasto,sobra:r2(rd-gasto),its,ev});}
     return out;}
+  const totalEventos=p=>soma(p.map(m=>soma(m.ev.map(e=>e.v))));
   function resumir(p){const t=soma(p.map(x=>x.sobra));return{total:t,media:r2(t/(p.length||1)),vermelho:p.filter(x=>x.sobra<0).length,pior:p.reduce((a,x)=>!a||x.sobra<a.sobra?x:a,null)};}
 
   // ---------- dívidas parceladas e quitação ----------
@@ -3164,6 +3185,51 @@ const AS=(()=>{
     `• No fim dos ${a.n} meses, quitar deixa vocês com ${fmt(Math.abs(a.ganho))} ${a.ganho>=0?"a mais":"a menos"} do que guardar e pagar mês a mês.`,
     `• Deixam de sair ${fmt(a.p)} por mês.`];}
 
+  // ---------- "quitar tudo (ou o carro): como fico, que desconto preciso e quando dá" ----------
+  function quitacao(){const q=u.q,ds=dividas().filter(d=>!Object.keys(q.alvos).length||q.alvos[d.nome]);if(!ds.length)return null;
+    const desc=clamp(num(q.desc),0,100),preco=d=>desc>0?r2(d.faltam*d.parcela*(1-desc/100)):custo(d);
+    const face=soma(ds.map(d=>d.faltam*d.parcela)),pagar=soma(ds.map(preco)),porMes=soma(ds.map(d=>d.parcela)),hj=mesAtualYm();
+    // o dinheiro: o que a pessoa disser; senão o que deve sobrar em conta no fim deste mês
+    const dito=[q.tenho,u.guardado,u.c.tenho].map(num).find(v=>v>0)||0,dinheiro=dito||Math.max(0,r2(+caixaReal(hj).saldoFim||0)),sobrar=num(q.sobrar);
+    const util=r2(dinheiro-sobrar),falta=Math.max(0,r2(pagar-util));
+    const preciso=util>0?clamp((1-util/face)*100,0,100):null; // desconto para caber hoje
+    const r=taxaMes(),vale=face>0?clamp((1-soma(ds.map(d=>hojeVale(d.parcela,d.faltam,r)))/face)*100,0,100):0; // a partir daqui ganha de guardar
+    const zerar=ds.reduce((o,d)=>(o[d.nome]=d.faltam,o),{}),antes=resumir(projetar()),depois=resumir(projetar({quitar:zerar}));
+    // guardando a sobra de cada mês, quando o dinheiro alcança o que ainda falta pagar
+    let quando=null;if(falta>0){const p=projetar({meses:36});let junto=dinheiro;
+      for(let k=1;k<=36;k++){junto=r2(junto+p[k-1].sobra);const c=soma(ds.map(d=>Math.max(0,d.faltam-k)*preco(d)/d.faltam));
+        if(c<=0){quando={k,ym:p[k-1].ym,custo:0};break;}if(r2(junto-c)>=sobrar){quando={k,ym:p[k-1].ym,custo:r2(c)};break;}}}
+    // não dá para tudo: qual cabe inteira (a que mais alivia o mês por real pago), senão as últimas parcelas de uma
+    let parte=null;if(falta>0&&util>0){const cabe=ds.filter(d=>preco(d)<=util).sort((a,b)=>b.parcela/preco(b)-a.parcela/preco(a))[0];
+      if(cabe&&ds.length>1)parte={d:cabe,n:cabe.faltam,pago:preco(cabe)};
+      else{const d=ds.slice().sort((a,b)=>preco(a)/a.faltam/a.parcela-preco(b)/b.faltam/b.parcela)[0],um=preco(d)/d.faltam,n=Math.min(d.faltam-1,Math.floor(util/um+1e-9));if(n>0)parte={d,n,pago:r2(n*um)};}}
+    return{ds,desc,face,pagar,porMes,dinheiro,dito:dito>0,sobrar,falta,preciso,vale,antes,depois,quando,parte,comBanco:ds.some(d=>num(u.banco[d.nome])>0||descDe(d)>0)};}
+  function linhasQuitar(x){const tudo=x.ds.length===dividas().length,o=x.ds.length===1?x.ds[0].nome:tudo?"tudo":"essas dívidas",out=[];
+    out.push(`💳 Quitar ${o} hoje: ${fmt(x.pagar)}${x.desc>0?` (com ${fmtNum(x.desc,1)}% de desconto)`:x.comBanco?" (com o desconto informado)":" (sem desconto)"}.`);
+    x.ds.forEach(d=>out.push(`• ${d.nome}: faltam ${d.faltam} × ${fmt(d.parcela)} = ${fmt(r2(d.faltam*d.parcela))}.`));
+    const de=x.dito?"o dinheiro que você informou":"o que deve sobrar em conta no fim deste mês";
+    if(x.falta>0)out.push(`Não dá hoje: com ${de} (${fmt(x.dinheiro)}), faltam ${fmt(x.falta)} para pagar${x.sobrar>0?` e ainda sobrar ${fmt(x.sobrar)}`:""}. “Ficar no negativo” aqui é só não ter o valor todo de uma vez: no mês a mês, quitar alivia.`);
+    else out.push(`Dá para pagar com ${de} (${fmt(x.dinheiro)}): ficam ${fmt(r2(x.dinheiro-x.pagar))} em conta.`);
+    out.push(`Depois de quitar, deixam de sair ${fmt(x.porMes)} por mês e a sobra média vai de ${fmt(x.antes.media)} para ${fmt(x.depois.media)}.`);
+    if(x.depois.media<0)out.push("⚠ Mesmo sem essas parcelas a sobra média continua negativa: o aperto vem do resto das contas.");
+    else if(x.antes.media<0)out.push("Sem essas parcelas o mês volta para o azul.");
+    out.push("💡 O que eu olharia:");
+    if(x.falta>0){
+      const quanto=g=>Math.ceil(clamp((1-(g-x.sobrar)/x.face)*100,0,100));
+      if(x.desc>0)out.push(`• Com ${fmtNum(x.desc,1)}% de desconto, vocês precisam ter ${fmt(r2(x.pagar+x.sobrar))} na mão.`);
+      else if(!x.dito){const milhar=v=>Math.max(1000,Math.round(v/1000)*1000),ex=[...new Set([.25,.5,.75].map(f=>milhar(x.face*f+x.sobrar)))].filter(g=>quanto(g)>0&&quanto(g)<100);
+        out.push(`• O desconto que precisa depende de quanto vocês têm${x.sobrar>0?` (deixando ${fmt(x.sobrar)} sobrando)`:""}: ${ex.map(g=>`com ${fmt0(g)}, ${quanto(g)}%`).join("; ")}.`);}
+      else out.push(x.preciso==null?`• Desconto nenhum resolve hoje: o dinheiro não chega nem ao que você quer deixar sobrando.`
+        :`• Para caber hoje${x.sobrar>0?` sobrando ${fmt(x.sobrar)}`:""}, o desconto teria de ser de ${fmtNum(Math.ceil(x.preciso),0)}% ou mais.${x.preciso>50?" É muito; não conte com isso.":""}`);
+      if(x.parte)out.push(x.parte.n===x.parte.d.faltam?`• Agora cabe quitar só ${x.parte.d.nome} (${fmt(x.parte.pago)}): libera ${fmt(x.parte.d.parcela)} por mês.`:`• Agora dá para antecipar as últimas ${x.parte.n} parcelas de ${x.parte.d.nome} (${fmt(x.parte.pago)}): ela acaba ${mesesTxt(x.parte.n)} antes.`);
+      out.push(x.quando?x.quando.custo>0?`• Guardando a sobra todo mês, dá para quitar em ${lbl(x.quando.ym)}: aí faltará pagar ${fmt(x.quando.custo)}.`:`• Guardando a sobra, antes de juntar o valor as parcelas já terminam (${lbl(x.quando.ym)}).`
+        :"• No ritmo atual não dá para juntar esse valor em 3 anos: vale mais ir pagando e negociar uma de cada vez.");}
+    else{const gasto=media(projetar().map(m=>m.gasto)),fica=r2(x.dinheiro-x.pagar);if(fica<3*gasto)out.push(`• Atenção: sobrariam ${fmt(fica)}, menos que 3 meses de gastos (${fmt(r2(3*gasto))}). Vocês ficam sem reserva.`);}
+    out.push(x.desc>0||x.comBanco?`• Pelo dinheiro, ${(1-x.pagar/x.face)*100>x.vale?"compensa":"não compensa"}: quitar só ganha de deixar guardado quando o desconto passa de ${fmtNum(x.vale,1)}%.`
+      :`• Só compensa pagar antes a partir de uns ${fmtNum(Math.ceil(x.vale),0)}% de desconto; abaixo disso, o dinheiro rende mais guardado. Peça o valor de quitação ao banco.`);
+    out.push(x.dito?"Diga “com 30% de desconto” ou “sobrando 2 mil” que eu refaço.":"Tem dinheiro guardado? Diga “tenho 30 mil” que eu refaço. Também aceito “com 30% de desconto” ou “sobrando 2 mil”.");
+    return out;}
+
   // ---------- grupos para "sem isso" ----------
   const RE_CARRO=/\b(carro|ipva|multas?|combustivel|gasolina|seguro auto|licenciamento|estacionamento|transporte)\b/;
   function itensMedios(){const p=projetar(),o={};p.forEach(m=>m.its.forEach(i=>{const a=o[i.id]||(o[i.id]={id:i.id,nome:i.nome,cat:i.cat,dia:i.dia,parc:i.parc,v:0});a.v+=i.valor/p.length;}));
@@ -3187,10 +3253,22 @@ const AS=(()=>{
     return out;}
   function alvos(n){const a=[];if(/\bcarro\b/.test(n))a.push("carro");if(/\b(dividas?|emprestimos?|financiamentos?|parcelas?|cartao|cartoes)\b/.test(n))a.push("dividas");return a;}
   function contasCitadas(n){return itensMedios().filter(i=>!i.dia&&normTxt(i.nome).split(/[^a-z0-9]+/).filter(w=>w.length>=4&&w!=="para").some(w=>new RegExp("\\b"+w+"\\b").test(n))).map(i=>i.id);}
-  function interpretar(t){const n=normTxt(t),v=dinheiro(t),al=alvos(n),mm=n.match(/(\d{1,2})\s*mes/),M=mm?+mm[1]:0;
+  // "tenho 30 mil", "sobrando 2.000": o número que vem depois da palavra
+  function depoisDe(t,palavras){const m=String(t).match(new RegExp("\\b(?:"+palavras+")\\s+(?:pelo menos |ainda |uns |cerca de )?(?:r\\$\\s*)?(\\d{1,3}(?:\\.\\d{3})+(?:,\\d+)?|\\d+(?:,\\d+)?)(\\s*(?:mil|k)\\b)?","i"));return m?r2(numBR(m[1])*(m[2]?1000:1)):0;}
+  // "como fico pagando o carro e as dívidas?", "que desconto preciso?" e as continuações ("e com 30%?")
+  function querQuitar(t,n,al,pct,ant){if(/\b(plr|bonus|decimo|13o?|ganh\w*|receb\w*|heranca|vai (entrar|cair))\b/.test(n))return null;
+    const segue=!!ant&&ant.tipo==="quitar",tudo=/\b(tudo|todo|toda|todas|todos)\b/.test(n),citadas=contasCitadas(n).filter(id=>dividas().some(d=>"c:"+d.nome===id));
+    const paga=/\b(quit\w*|liquid\w*)\b/.test(n)||(/\bpag(ar|ando|asse|assemos|armos|o|amos|uei|uemos)\b/.test(n)&&tudo);
+    const pede=/\bdesconto\b/.test(n)&&/\b(qual|quanto|precis\w*|teria|necessari\w*|minimo)\b/.test(n)&&!pct;
+    const tenho=depoisDe(t,"tenho|temos|guardei|guardado|guardados"),sobrar=depoisDe(t,"sobrando|sobrar|sobre|sobrasse|sobrem");
+    const um=pct&&!segue&&!tudo&&al.length<2&&al[0]!=="dividas"; // uma dívida só com desconto: é a tela "vale quitar?"
+    const sim=pede||(paga&&!um&&(al.length||tudo||citadas.length))||(segue&&(pct||tenho||sobrar));
+    if(!sim)return null;return{tipo:"quitar",alvos:al,ids:citadas,desconto:pct||0,tenho,sobrar,segue};}
+  function interpretar(t,ant){const n=normTxt(t),v=dinheiro(t),al=alvos(n),mm=n.match(/(\d{1,2})\s*mes/),M=mm?+mm[1]:0;
     if(/\b(minhas decisoes|decisoes guardadas|acompanhar (a |as |minha |minhas )?decis\w*)/.test(n))return{tipo:"decisoes"};
     const pct=t.match(/(\d{1,2}(?:[.,]\d+)?)\s*%/),por=String(t).match(/\bpor\s+(?:r\$\s*)?(\d{1,3}(?:\.\d{3})+(?:,\d+)?|\d+(?:,\d+)?)(\s*(?:mil|k)\b)?(?!\s*m[eê]s)/i);
     const pedem=por&&/\b(quit\w*|a vista|ofereceu)\b/.test(n)?numBR(por[1])*(por[2]?1000:1):0;
+    if(!(pedem>=100)){const q=querQuitar(t,n,al,pct?numBR(pct[1]):0,ant);if(q)return q;}
     if(((pct&&/\b(desconto|quit\w*|compensa|vale|antecip\w*|adiant\w*)\b/.test(n))||(pedem>=100&&/\b(compensa|vale)\b/.test(n)))&&(/\b(quit\w*|parcela\w*|financiamento|emprestimo|divida\w*|banco|carro|antecip\w*)\b/.test(n)||contasCitadas(n).length))
       return{tipo:"desconto",desconto:pct?numBR(pct[1]):0,valor:pedem>=100?pedem:0,tenho:/\b(ganh\w*|tenho|receb\w*|plr|bonus|guardad\w*)\b/.test(n)?Math.max(0,...v.filter(x=>x!==pedem)):0,alvos:al.concat(n),meses:0};
     if(/\b(sem (o|a|os|as)\b|nao tivesse|nao tiver|se (eu )?(tirar|cortar|vender))/.test(n)&&!v.some(x=>x>=1000)){const ids=contasCitadas(n);if(al.length||ids.length)return{tipo:"sem",alvos:al,ids,meses:M};}
@@ -3198,12 +3276,17 @@ const AS=(()=>{
     if(v.length&&/\b(plr|bonus|decimo|13o?|ganh\w*|receb\w*|heranca|entrar|sobrar\w*|cai|cair|caiu|quit\w*|adiant\w*|antecip\w*)\b/.test(n))return{tipo:"extra",valor:Math.max(...v),alvos:al,meses:M};
     return null;}
   // o que o Gemini devolve em "simular" (ou o que entendemos aqui) vira os campos da tela
-  function aplicar(x){if(!x||!["extra","sem","comparar","visao","desconto"].includes(x.tipo))return false;
+  function aplicar(x){if(!x||!["extra","sem","comparar","visao","desconto","quitar"].includes(x.tipo))return false;
     const al=(Array.isArray(x.alvos)?x.alvos:[]).map(a=>normTxt(a)).join(" "),carro=/carro/.test(al),div=/divida|emprestimo|financiamento|parcela|cartao/.test(al);
     u.aba=x.tipo;abertos={};if(+x.meses>0)u.meses=clamp(Math.round(+x.meses),1,60);
     if(x.tipo==="extra"){if(+x.valor>0)u.extra=r2(+x.valor);u.quitar={};
       dividas().forEach(d=>{const c=RE_CARRO.test(normTxt(d.nome));if((carro&&c)||(div&&!c)||al.split(" ").some(w=>w.length>=4&&!/carro|divida/.test(w)&&normTxt(d.nome).includes(w)))u.quitar[d.nome]=1;});}
     if(x.tipo==="sem"){u.tirar=Object.assign({},carro?marcar(ehCarro):{},div?marcar(ehDiv):{});(x.ids||contasCitadas(al)).forEach(id=>u.tirar[id]=1);}
+    if(x.tipo==="quitar"&&x.q)u.q=Object.assign(zero().q,x.q);
+    else if(x.tipo==="quitar"){const ds=dividas(),ids=x.ids||[],so={};
+      if(!div)ds.forEach(d=>{if((carro&&RE_CARRO.test(normTxt(d.nome)))||ids.includes("c:"+d.nome))so[d.nome]=1;});
+      const q=x.segue?u.q:zero().q,positivo=v=>+v>0?r2(+v):0;
+      u.q={alvos:Object.keys(so).length?so:x.segue&&!carro&&!div?q.alvos:{},desc:positivo(x.desconto)||q.desc,tenho:positivo(x.tenho||x.valor)||q.tenho,sobrar:positivo(x.sobrar)||q.sobrar};x.q=Object.assign({},u.q);}
     if(x.tipo==="desconto"){const ds=dividas(),d=ds.find(d=>carro&&RE_CARRO.test(normTxt(d.nome)))||ds.find(d=>normTxt(d.nome).split(/[^a-z0-9]+/).some(w=>w.length>=4&&new RegExp("\\b"+w+"\\b").test(al)))||(ds.length===1?ds[0]:null);
       const so=v=>+v>0?r2(+v):"",mesma=d&&d.nome===u.c.div;
       u.c={div:d?d.nome:"",n:"",v:"",desc:so(x.desconto),valor:so(x.valor),tenho:so(x.tenho),juros:mesma?u.c.juros:"",rende:u.c.rende};}
@@ -3216,7 +3299,9 @@ const AS=(()=>{
   const avisoDivida=()=>{const l=tiradas();return l.length?`Tirar da conta não apaga a dívida: em ${l.map(d=>d.nome).join(", ")} ainda faltam ${fmt(soma(l.map(d=>d.faltam*d.parcela)))}.`:"";};
   const mesesTxt=n=>n===1?"1 mês":n+" meses";
   function textoDe(x){if(!x||!meses().length)return"Ainda não há meses cadastrados nas Contas Casa.";const N=horizonte(),out=[];
-    if(x.tipo==="desconto"){const a=avaliar();if(!a)return"Diga qual dívida, ou quantas parcelas faltam: preencha o passo 1.";
+    if(x.tipo==="quitar"){const q=quitacao();if(!q)return dividas().length?"Não achei essa dívida entre as contas parceladas.":"Nenhuma conta está marcada como parcelada (⏳ em Editar dados), então não sei o que falta pagar.";
+      return linhasQuitar(q).join("\n");}
+    else if(x.tipo==="desconto"){const a=avaliar();if(!a)return"Diga qual dívida, ou quantas parcelas faltam: preencha o passo 1.";
       if(!a.temOferta)return FALTA_OFERTA;out.push(VEREDITO[a.nivel],...linhasDe(a),...a.avisos.map(t=>"Atenção: "+t));}
     else if(x.tipo==="extra"){const v=num(u.extra),os=opcoes(v),base=os[0];if(!(v>0))return"Diga o valor que vai entrar.";
       out.push(`Com ${fmt(v)} a mais, olhando ${mesesTxt(N)} (por mês = sobra + o que ficar do dinheiro, dividido):`);
@@ -3227,7 +3312,8 @@ const AS=(()=>{
     else if(x.tipo==="comparar"){if(!(num(u.A.mensal)>0||num(u.B.mensal)>0))return"Diga o valor por mês de cada escolha: preencha o passo 1.";const c=comparar();out.push(`Sobra média por mês, em ${mesesTxt(N)}:`,`• Hoje: ${fmt(c.hoje.media)} (${c.hoje.vermelho} no vermelho).`);
       [c.A,c.B].forEach(o=>out.push(`• ${o.nome} (${fmt(o.mensal)}/mês): ${fmt(o.r.media)} (${o.r.vermelho} no vermelho).`));
       if(!u.troca)out.push("Se uma dessas substitui uma conta que você já paga, marque qual na tela.");}
-    else{const p=projetar(),r=resumir(p);out.push(`Nos próximos ${mesesTxt(N)} a sobra média é ${fmt(r.media)} por mês; ${r.vermelho} mês(es) no vermelho.`);
+    else{const p=projetar(),r=resumir(p),t=totalEventos(p);out.push(`Nos próximos ${mesesTxt(N)} a sobra média é ${fmt(r.media)} por mês; ${r.vermelho} mês(es) no vermelho.`);
+      if(t)out.push(`Já contei 13º e férias: ${sinal(t)} no período.`);
       dividas().slice().sort((a,b)=>a.fim.localeCompare(b.fim)).forEach(d=>out.push(`• ${d.nome}: última parcela em ${lbl(d.fim)}, libera ${fmt(d.parcela)} por mês.`));}
     return out.filter(Boolean).join("\n");}
   function avisoDe(os,base){const comPg=os.filter(o=>o.pago>0);if(!comPg.length)return dividas().length?"":"Nenhuma conta está marcada como parcelada (⏳ em Editar dados), então não há o que quitar.";
@@ -3239,7 +3325,8 @@ const AS=(()=>{
 
   // ---------- o que vai para o Gemini quando a pessoa pede: só totais, nada de nome ----------
   function paraGemini(){const N=horizonte(),R=v=>"R$ "+fmtNum(v,2),base=resumir(projetar()),out=[`Sou o dono das contas. O app fez esta simulação para os próximos ${N} meses (valores estimados). Sobra média hoje: ${R(base.media)} por mês; meses no vermelho: ${base.vermelho}.`];
-    if(u.aba==="desconto"){const a=avaliar();if(a)out.push(`Uma dívida: faltam ${a.n} parcelas de ${R(a.p)}. Oferta para quitar: ${R(a.pago)} (${fmtNum(a.pct,1)}% de desconto), que equivale a ${fmtNum(a.i*100,2)}% ao mês; guardado renderia ${fmtNum(a.r*100,2)}% ao mês. No fim do prazo, quitar dá ${R(a.ganho)} de diferença.${num(u.c.tenho)>0?" Tenho "+R(num(u.c.tenho))+" para isso.":""}`);}
+    if(u.aba==="quitar"){const x=quitacao();if(x)out.push(`Quitar ${x.ds.length} dívida(s): custa ${R(x.pagar)} hoje; dinheiro disponível ${R(x.dinheiro)}; falta ${R(x.falta)}. Libera ${R(x.porMes)} por mês; sobra média vai de ${R(x.antes.media)} para ${R(x.depois.media)}. Desconto para caber hoje: ${x.preciso==null?"nenhum resolve":fmtNum(x.preciso,0)+"%"}.`);}
+    else if(u.aba==="desconto"){const a=avaliar();if(a)out.push(`Uma dívida: faltam ${a.n} parcelas de ${R(a.p)}. Oferta para quitar: ${R(a.pago)} (${fmtNum(a.pct,1)}% de desconto), que equivale a ${fmtNum(a.i*100,2)}% ao mês; guardado renderia ${fmtNum(a.r*100,2)}% ao mês. No fim do prazo, quitar dá ${R(a.ganho)} de diferença.${num(u.c.tenho)>0?" Tenho "+R(num(u.c.tenho))+" para isso.":""}`);}
     else if(u.aba==="extra"){const os=opcoes(num(u.extra));let k=0;out.push(`Vou receber ${R(num(u.extra))}. Opções:`);
       os.forEach(o=>out.push(`- ${o.id==="nada"?"não quitar":o.id==="todas"?"quitar tudo o que couber":o.id==="minha"?"quitar as escolhidas":"quitar só a dívida "+(++k)}: paga hoje ${R(o.pago)}, por mês ${R(o.porMes)}, libera de parcela ${R(o.libera)}, desconto ${R(o.ganho)}, depois ainda deve ${R(o.resta)}.`));}
     else if(u.aba==="sem"){const s=semIsso(u.tirar);out.push(`Se eu tirar ${Object.keys(u.tirar).length} gasto(s) que marquei: sobra média ${R(s.sem.media)} por mês (diferença ${R(s.dif)}).`);}
@@ -3257,12 +3344,17 @@ const AS=(()=>{
   const marca=(grupo,id,rot,on)=>`<label style="display:flex;align-items:center;gap:10px;min-height:44px;border-top:1px solid var(--border)"><input type="checkbox" style="width:22px;height:22px;accent-color:#0f766e" ${on?"checked":""} onchange="AS.marcaUm('${grupo}','${jsAttr(id)}',this.checked)"><span style="flex:1">${rot}</span></label>`;
   const botaoGemini=(id="asGemini")=>typeof CP!=="undefined"&&CP.iaComentar&&olhoAberto()?`<div class="card"><button class="btn" id="${id}" style="width:100%;min-height:48px" onclick="AS.opiniao()">💭 Pedir a opinião do Gemini sobre estes números</button><details><summary class="note" style="min-height:44px;display:flex;align-items:center">▸ O que vai para o Google (só totais, sem nomes)</summary><pre class="note" style="white-space:pre-wrap;font-family:inherit">${esc(paraGemini())}</pre></details></div>`:"";
 
+  function cartaoEventos(p){if(!(+state.folha.bruto>0))return `<div class="card"><p class="note">Preencha a <b>Folha</b> (aba Mais) para o Assessor contar o 13º e as férias.</p></div>`;
+    const com=p.filter(m=>m.ev.length);
+    return `<div class="card" id="as13"><h3 style="margin-top:0">13º e férias</h3><label style="display:flex;align-items:center;gap:10px;min-height:44px"><input type="checkbox" style="width:22px;height:22px;accent-color:#0f766e" ${u.sem13?"":"checked"} onchange="AS.conta13(this.checked)"><span style="flex:1">Contar na projeção</span></label>
+      ${com.map(m=>m.ev.map(e=>linha(`${lbl(m.ym)} · ${esc(e.t)}`,sinal(e.v),e.v<0?"var(--rose)":"var(--teal)")).join("")).join("")}
+      <p class="note">${u.sem13?"Desligado: só salário e contas.":com.length?"Vêm da Folha e da aba Férias. Se você já lançou algum à mão no Extra de um mês futuro, desmarque para não contar duas vezes.":"Nada de 13º ou férias neste período."}</p></div>`;}
   function telaVisao(){const p=projetar(),r=resumir(p),ds=dividas(),rd=media(p.map(m=>m.renda)),par=soma(ds.map(d=>d.parcela));
     const car=semIsso(marcar(ehCarro)).dif,div=ds.length?semIsso(marcar(i=>i.parc)).dif:0;
     return `<div class="card"><h3 style="margin-top:0">Os próximos ${mesesTxt(p.length)}</h3>
       ${linha("Sobra média por mês",fmt(r.media),cor(r.media))}${linha("Somando tudo",fmt(r.total),cor(r.total))}${linha("Meses no vermelho",String(r.vermelho),r.vermelho?"var(--rose)":"")}
       ${r.pior?linha("Mês mais apertado",lbl(r.pior.ym)+" · "+fmt(r.pior.sobra),cor(r.pior.sobra)):""}${par?linha("Parcelas por mês",fmt(par)+(rd>0&&olhoAberto()?" · "+fmtNum(par/rd*100,0)+"% da renda":"")):""}</div>
-      <div class="card"><h3 style="margin-top:0">Sobra mês a mês</h3>${barras(p)}</div>
+      <div class="card"><h3 style="margin-top:0">Sobra mês a mês</h3>${barras(p)}</div>${cartaoEventos(p)}
       <div class="card"><h3 style="margin-top:0">Quando as parcelas acabam</h3>${ds.length?ds.slice().sort((a,b)=>a.fim.localeCompare(b.fim)).map(d=>linha(`${lbl(d.fim)} · ${esc(d.nome)}${d.atrasa?' <span class="pill rose">atrasando</span>':""}`,"libera "+fmt(d.parcela)+"/mês")).join(""):`<p class="note">Nenhuma conta marcada como parcelada. Marque no ⏳ em <b>Mês → Editar dados</b> para o Assessor saber quando acaba.</p>`}</div>
       <div class="card"><h3 style="margin-top:0">E se…</h3>${linha("Sem o carro e os custos dele",sinal(car)+"/mês")}${ds.length?linha("Sem nenhuma parcela",sinal(div)+"/mês"):""}
         <button class="btn" style="min-height:44px;margin-top:8px" onclick="AS.aba('sem')">Escolher o que tirar</button></div>
@@ -3289,7 +3381,8 @@ const AS=(()=>{
       ${linha(a.ganho>=0?"Quitando, no fim vocês têm a mais":"Quitando, no fim vocês têm a menos",fmt(Math.abs(a.ganho)),a.ganho>=0?"var(--teal)":"var(--rose)")}${linha("Deixa de sair por mês",fmt(a.p))}
       ${a.avisos.map(t=>`<p class="note" style="margin:8px 0 0">⚠ ${t}</p>`).join("")}
       <p class="note" style="margin:8px 0 0">Pela lei, quitar antes dá direito à redução proporcional dos juros (CDC, art. 52, §2º). O valor que vale é o que o banco informar.</p></div>${botaoGemini()}`;}
-  const resultado=()=>u.aba==="desconto"?resDesconto():u.aba==="extra"?resExtra():u.aba==="sem"?resSem():u.aba==="comparar"?resComparar():telaVisao()+botaoGemini();
+  const resQuitar=()=>{const x={tipo:"quitar"},t=textoDe(x);return `<div class="card" id="asQuitar">${typeof CP!=="undefined"&&CP.iaFormata?`<div class="as-txt">${CP.iaFormata(t)}</div>`:`<p class="note" style="white-space:pre-wrap">${esc(t)}</p>`}</div>${botaoGemini()}`;};
+  const resultado=()=>u.aba==="quitar"?resQuitar():u.aba==="desconto"?resDesconto():u.aba==="extra"?resExtra():u.aba==="sem"?resSem():u.aba==="comparar"?resComparar():telaVisao()+botaoGemini();
   function entrada(){
     if(u.aba==="desconto"){const ds=dividas(),d=ds.find(x=>x.nome===u.c.div),x=u.c;
       return `<div class="card"><label style="display:block;margin:0 0 8px">Qual dívida?<select id="asDivida" style="width:100%;height:44px;min-height:44px;font-size:16px" onchange="AS.divida(this.value)"><option value="">outra (vou digitar)</option>${ds.map(y=>`<option value="${esc(y.nome)}" ${x.div===y.nome?"selected":""}>${esc(y.nome)}</option>`).join("")}</select></label>
@@ -3298,6 +3391,8 @@ const AS=(()=>{
         ${campo("Quanto vocês têm para isso (opcional)","c.tenho",num(x.tenho),"para ver se sobra reserva")}
         <details><summary class="note" style="min-height:44px;display:flex;align-items:center">▸ Mais detalhes (opcional)</summary>${campo("Juros do contrato (% ao mês)","c.juros",num(x.juros),"para saber se o desconto é justo")}${campo("Guardado renderia (% ao mês)","c.rende",x.rende,fmtNum(taxaMes()*100,2))}
           <p class="note">Sem preencher, uso a taxa da aba Metas (${fmtNum(+((state.meta||{}).taxa)||0,0,2)}% ao ano), já pensando sem imposto.</p></details></div>`;}
+    if(u.aba==="quitar"){const ds=dividas();return `<div class="card">${ds.length>1?`<p class="note" style="margin:4px 0">Quais (nenhuma marcada = todas):</p>${ds.map(d=>marca("q",d.nome,`${esc(d.nome)} <span class="note" style="margin:0">faltam ${d.faltam} de ${fmt(d.parcela)}</span>`,u.q.alvos[d.nome])).join("")}`:""}
+      ${campo("Quanto vocês têm para isso (R$)","q.tenho",num(u.q.tenho),"vazio = o que sobra no mês")}${campo("Quanto quer que sobre depois (R$)","q.sobrar",num(u.q.sobrar),"ex.: 3.000,00")}${campo("Desconto oferecido (%)","q.desc",num(u.q.desc),"se já houver")}</div>`;}
     if(u.aba==="extra"){const ds=dividas();return `<div class="card">${campo("Quanto vai entrar (líquido, já sem imposto)","extra",num(u.extra),"ex.: 10.000,00")}
       ${ds.length?`<p class="note" style="margin:4px 0">Dívidas parceladas (marque as que quer comparar juntas):</p>${ds.map(d=>`${marca("quitar",d.nome,`<b>${esc(d.nome)}</b><br><span class="note" style="margin:0">faltam ${d.faltam} de ${fmt(d.parcela)} · quitar hoje ≈ ${fmt(custo(d))}</span>`,u.quitar[d.nome])}
         <details style="margin:0 0 4px 32px"><summary class="note" style="min-height:44px;display:flex;align-items:center">▸ Informar o valor do banco</summary>${campo("Valor para quitar hoje (R$)","banco:"+d.nome,num(u.banco[d.nome]),"o que o banco disser")}${campo("ou o desconto (%)","desc:"+d.nome,descDe(d),"%")}</details>`).join("")}`:`<p class="note">Nenhuma conta está marcada como parcelada. Marque no ⏳ em Editar dados.</p>`}</div>`;}
@@ -3309,21 +3404,21 @@ const AS=(()=>{
         <label style="display:block">Entra no lugar de qual conta?<select style="width:100%;height:44px;min-height:44px;font-size:16px" onchange="AS.campo('troca',this.value)"><option value="">nenhuma (é gasto novo)</option>${itensMedios().filter(i=>!i.dia).map(i=>`<option value="${esc(i.id)}" ${u.troca===i.id?"selected":""}>${esc(i.nome)}</option>`).join("")}</select></label></div>`;}
     return "";}
   function tela(){if(!ref())return `<div class="card"><p class="note">Cadastre um mês para o Assessor ter o que analisar.</p></div>`;
-    const abas=[["visao","📊 Visão"],["extra","💰 Dinheiro extra"],["sem","✂️ Sem isso"],["comparar","⚖️ Comparar"],["desconto","🏷️ Deram desconto: vale quitar?"]],r=ref();
+    const abas=[["visao","📊 Visão"],["extra","💰 Dinheiro extra"],["sem","✂️ Sem isso"],["comparar","⚖️ Comparar"],["quitar","💳 Quitar tudo"],["desconto","🏷️ Vale quitar?"]],r=ref();
     return `<div class="card"><h3 style="margin-top:0">🧭 Assessor</h3><div style="display:flex;gap:8px"><input id="asPerg" type="text" aria-label="pergunta ao assessor" placeholder="ex.: ganhei 10 mil, quito o carro?" style="flex:1;min-width:0;min-height:44px;font-size:16px" onkeydown="if(event.key==='Enter')AS.perguntar()"><button class="btn primary" id="asCalc" style="min-height:44px" onclick="AS.perguntar()">Calcular</button></div>
       <p class="note" id="asEntendi" role="status" style="margin:6px 0 0">${esc(entendi||"As contas são feitas no celular, com os seus dados. Nada é alterado.")}</p></div>
-      <div role="group" aria-label="tipo de simulação" style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:12px">${abas.map(([k,t])=>`<button class="btn${u.aba===k?" primary":""}" aria-pressed="${u.aba===k}" style="min-height:44px${k==="desconto"?";grid-column:1/-1":""}" onclick="AS.aba('${k}')">${t}</button>`).join("")}</div>
+      <div role="group" aria-label="tipo de simulação" style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:12px">${abas.map(([k,t])=>`<button class="btn${u.aba===k?" primary":""}" aria-pressed="${u.aba===k}" style="min-height:44px" onclick="AS.aba('${k}')">${t}</button>`).join("")}</div>
       ${entrada()}<div id="asRes">${resultado()}${cartaoPassos()}</div>
       ${u.dec.length?`<h3>📌 Minhas decisões</h3>${decisoesHtml()}`:""}
       <details class="card"><summary class="note" style="min-height:44px;display:flex;align-items:center">▸ Como o Assessor calcula</summary>
-        <p class="note">Parte de ${lbl(r.ym)}. Conta fixa repete o valor; conta variável usa a média dos últimos 3 meses; parcela para no mês em que acaba; agenda entra; gasto do dia a dia é a média dos meses fechados. Mês futuro que você já preencheu vale mais que essa estimativa. <b>Não entram</b> 13º, férias, PLR futura nem reajustes.</p>
+        <p class="note">Parte de ${lbl(r.ym)}. Conta fixa repete o valor; conta variável usa a média dos últimos 3 meses; parcela para no mês em que acaba; agenda entra; gasto do dia a dia é a média dos meses fechados. Mês futuro que você já preencheu vale mais que essa estimativa. <b>13º e férias</b> vêm da Folha e da aba Férias (dá para desligar na Visão). <b>Não entram</b> PLR futura nem reajustes.</p>
         ${campo("Renda por mês (deixe vazio para usar a das contas)","renda",num(u.renda),olhoAberto()?fmtNum(+r.salario||0,2):"")}
         ${campo("Quantos meses olhar","meses",horizonte(),"12")}</details>`;}
   const cartaoPassos=()=>{const h=passosHtml(u.aba);return h?`<div class="card"><h3 style="margin-top:0">Vamos decidir com calma</h3>${h}</div>`:"";};
   const redesenha=()=>{const e=document.getElementById("asRes");if(e)e.innerHTML=resultado()+cartaoPassos();}; // só o resultado: o campo que a pessoa usa não some
 
   // ---------- os quatro passos da decisão (a conversa e a tela usam o mesmo HTML) ----------
-  const TIPOS={extra:"Dinheiro extra",desconto:"Desconto para quitar",sem:"Sem um gasto",comparar:"Comparação",visao:"Visão dos próximos meses"};
+  const TIPOS={quitar:"Quitar dívidas",extra:"Dinheiro extra",desconto:"Desconto para quitar",sem:"Sem um gasto",comparar:"Comparação",visao:"Visão dos próximos meses"};
   const gastoMedio=()=>media(projetar().map(m=>m.gasto));
   const emMeses=v=>{const g=gastoMedio();return g>0?fmtNum(v/g,1):"0";};
   const crise=op=>resumir(projetar(Object.assign({fator:0.8},op))); // e se a renda cair 20%
@@ -3332,12 +3427,13 @@ const AS=(()=>{
   function escolha(os){const n=Object.keys(u.quitar),o=id=>os.find(x=>x.id===id&&x.pago>0);
     return(n.length===1&&o("s:"+n[0]))||(n.length>1&&o("minha"))||o("todas")||os.find(x=>x.pago>0)||null;}
   function pronto(t){if(t==="extra")return num(u.extra)>0;if(t==="desconto"){const a=avaliar();return!!(a&&a.temOferta);}
-    if(t==="sem")return Object.keys(u.tirar).length>0;if(t==="comparar")return num(u.A.mensal)>0&&num(u.B.mensal)>0;return t==="visao";}
+    if(t==="sem")return Object.keys(u.tirar).length>0;if(t==="comparar")return num(u.A.mensal)>0&&num(u.B.mensal)>0;if(t==="quitar")return!!quitacao();return t==="visao";}
   // passo 1: o que muda a resposta e o app ainda não sabe
   function faltam(t){const f=[];
     if(t==="extra"){if(!(num(u.extra)>0))f.push("quanto vai entrar");else if(!u.liquido)f.push("confirmar que o valor é líquido");
       const s=dividas().filter(d=>!temDesconto(d));if(s.length)f.push("o valor que o banco pede para quitar "+(s.length===1?s[0].nome:"cada dívida"));
       if(u.guardado==="")f.push("quanto vocês têm guardado");}
+    else if(t==="quitar"){const x=quitacao();if(x&&!x.comBanco&&!(x.desc>0))f.push("o valor que o banco pede para quitar");if(x&&!x.dito)f.push("quanto vocês têm para isso");}
     else if(t==="desconto"){const a=avaliar();if(!a)f.push("qual dívida (ou quantas parcelas e de quanto)");if(!a||!a.temOferta)f.push("o desconto ou o valor para quitar");if(u.c.tenho==="")f.push("quanto vocês têm para isso");}
     else if(t==="sem"){if(!Object.keys(u.tirar).length)f.push("o que tirar");else if(carroMarcado()&&u.venda==="")f.push("por quanto venderiam o carro");}
     else if(t==="comparar"){if(!(num(u.A.mensal)>0))f.push("o valor da primeira escolha");if(!(num(u.B.mensal)>0))f.push("o valor da segunda escolha");}
@@ -3354,6 +3450,10 @@ const AS=(()=>{
       else{const b=crise({});out.push("Sem dívida para quitar, a pergunta é para que esse dinheiro serve.",reserva(r2(g+v),"Guardando tudo"),`Se a renda cair 20%: sobra média de ${fmt(b.media)}, ${b.vermelho} mês(es) no vermelho.`);}
       out.push("Vem alguma despesa grande que não está nas contas (viagem, IPTU, material escolar)?");
       if(!u.liquido)out.push("PLR e bônus têm imposto. Confira o valor que de fato cai na conta.");}
+    else if(t==="quitar"){const x=quitacao();if(!x)return out;const zerar=x.ds.reduce((o,d)=>(o[d.nome]=d.faltam,o),{});
+      out.push(x.falta>0?`Hoje faltam ${fmt(x.falta)}. Não vale pegar outra dívida para quitar esta, a não ser que os juros sejam bem menores.`:reserva(r2(x.dinheiro-x.pagar),"Pagando"));
+      const a=crise({quitar:zerar}),b=crise({});out.push(`Se a renda cair 20%: sobra média de ${fmt(a.media)} quitando e ${fmt(b.media)} sem quitar.`);
+      out.push("Quitar não tem volta: se vier uma emergência, esse dinheiro já foi.","Existe dívida mais cara (cartão rotativo, cheque especial)? Ela costuma vir antes.");}
     else if(t==="desconto"){const a=avaliar();if(!a)return out;const d=dividas().find(x=>x.nome===u.c.div);
       out.push(u.c.tenho===""?"Diga quanto vocês têm para isso: sem isso não sei se sobra reserva.":reserva(r2(num(u.c.tenho)-a.pago),"Pagando"));
       if(d){const x=crise({quitar:{[d.nome]:a.n}}),y=crise({});out.push(`Se a renda cair 20%: sobra média de ${fmt(x.media)} quitando e ${fmt(y.media)} sem quitar.`);}
@@ -3374,6 +3474,7 @@ const AS=(()=>{
       if(r.pior)out.push(`O mês mais apertado é ${lbl(r.pior.ym)}: sobra ${fmt(r.pior.sobra)}.`);
       out.push(u.guardado===""?"Diga quanto vocês têm guardado para eu ver quantos meses isso cobre.":reserva(num(u.guardado),"Hoje"));
       out.push(`Se a renda cair 20%: sobra média de ${fmt(c.media)}, ${c.vermelho} mês(es) no vermelho.`);}
+    if(t!=="desconto"){const e=totalEventos(projetar());if(e)out.push(`Na conta já estão o 13º e as férias: ${sinal(e)} em ${mesesTxt(horizonte())}.`);}
     return out;}
   // passo 3: próximos passos (id = o que decidiram; sem id, o caminho de quem vai fazer)
   const PAGAR=["Pedir ao banco o valor para quitar, por escrito e com a validade.","Separar a reserva antes de pagar.","Conferir se o boleto é mesmo do banco (nome e CNPJ de quem recebe).","Pagar e guardar o comprovante e o termo de quitação.","Atualizar o parcelamento em Mês → Editar dados."];
@@ -3381,6 +3482,8 @@ const AS=(()=>{
     if(t==="extra"){const o=id?opcoes(num(u.extra)).find(x=>x.id===id):escolha(opcoes(num(u.extra)));
       if(!o||!(o.pago>0))return["Separar o dinheiro da conta do dia a dia.","Combinar para que ele serve (reserva, viagem, outra meta).","Voltar aqui se aparecer desconto para quitar."];
       return PAGAR.concat(Object.keys(o.quitar).some(n=>RE_CARRO.test(normTxt(n)))?[baixa]:[]);}
+    if(t==="quitar")return id==="esperar"?["Separar todo mês o valor que vai para isso, no dia do salário.","Pedir o valor de quitação de tempos em tempos: ele cai.","Voltar aqui quando juntarem."]
+      :PAGAR.concat((quitacao()||{ds:[]}).ds.some(d=>RE_CARRO.test(normTxt(d.nome)))?[baixa]:[]);
     if(t==="desconto")return id==="esperar"?["Anotar a oferta e até quando ela vale.","Juntar a reserva antes de pensar em quitar.","Voltar aqui quando vier uma oferta nova."]:PAGAR.concat(RE_CARRO.test(normTxt(u.c.div))?[baixa]:[]);
     if(t==="sem"){if(id==="manter")return["Anotar o motivo de manter.","Rever daqui a alguns meses."];
       return carroMarcado()?["Ver o preço do carro (tabela FIPE e anúncios).","Pedir ao banco o valor para quitar: carro financiado não se vende sem combinar.","Testar um mês com o transporte que entraria no lugar e anotar o gasto.","Se vender, encerrar as contas do carro em Editar dados."]
@@ -3390,6 +3493,9 @@ const AS=(()=>{
   // passo 4: o que decidiram, para comparar depois
   function escolhas(t){
     if(t==="extra")return opcoes(num(u.extra)).map(o=>({id:o.id,rot:o.nome,quitar:o.quitar,valor:num(u.extra)}));
+    if(t==="quitar"){const x=quitacao();if(!x)return[];const zerar=l=>l.reduce((o,d)=>(o[d.nome]=d.faltam,o),{});
+      return[{id:"tudo",rot:x.falta>0?"Vamos quitar tudo (completando o que falta)":"Vamos quitar",quitar:zerar(x.ds),valor:x.pagar}]
+        .concat(x.parte?[{id:"parte",rot:"Vamos pagar uma parte: "+x.parte.d.nome,quitar:{[x.parte.d.nome]:x.parte.n},valor:x.parte.pago}]:[],[{id:"esperar",rot:x.quando?"Vamos juntar até "+lbl(x.quando.ym):"Vamos esperar",valor:x.pagar}]);}
     if(t==="desconto"){const a=avaliar(),d=dividas().find(x=>x.nome===u.c.div);return a?[{id:"quitar",rot:"Vamos quitar "+a.nome,quitar:d?{[d.nome]:a.n}:null,valor:a.pago},{id:"esperar",rot:"Vamos esperar",valor:a.pago}]:[];}
     if(t==="sem")return[{id:"tirar",rot:"Vamos tirar "+nomesTirados().join(", "),tirar:u.tirar,gasto:num(u.lugar)},{id:"manter",rot:"Vamos manter como está"}];
     if(t==="comparar")return["A","B"].map(k=>({id:k,rot:"Escolhemos "+u[k].nome,tirar:u.troca?{[u.troca]:1}:null,gasto:num(u[k].mensal)+num(u[k].anual)/12,valor:num(u[k].mensal)}));
@@ -3410,6 +3516,8 @@ const AS=(()=>{
     if(t==="extra"){if(chat){h+=cr("Quanto vai entrar (R$)","extra",num(u.extra),"ex.: 10.000,00");
         if(ds.length)h+=`<p class="note" style="margin:4px 0">Quais quitar (nenhuma = comparo todas):</p>`+ds.map(d=>caixa("quitar:"+d.nome,`<b>${esc(d.nome)}</b> <span class="note" style="margin:0">faltam ${d.faltam} de ${fmt(d.parcela)}</span>`,u.quitar[d.nome])+cr(`Valor para quitar ${esc(d.nome)} hoje (o banco informa)`,"banco:"+d.nome,num(u.banco[d.nome]),"se souber")).join("");}
       h+=cr("Quanto vocês já têm guardado (R$)","guardado",u.guardado,"ex.: 5.000,00")+caixa("liquido","O valor que vai entrar é líquido (já sem imposto)",u.liquido);}
+    else if(t==="quitar"){const x=quitacao();if(chat)h+=cr("Quanto vocês têm para isso (R$)","q.tenho",num(u.q.tenho),"vazio = o que sobra no mês")+cr("Quanto quer que sobre depois (R$)","q.sobrar",num(u.q.sobrar),"ex.: 3.000,00")+cr("Desconto oferecido (%)","q.desc",num(u.q.desc),"se já houver");
+      if(x)h+=x.ds.map(d=>cr(`Valor para quitar ${esc(d.nome)} hoje (o banco informa)`,"banco:"+d.nome,num(u.banco[d.nome]),"se souber")).join("");}
     else if(t==="desconto"&&chat){const d=ds.find(y=>y.nome===x.div);
       h+=escolher("c.div","Qual dívida?",[["","outra (vou digitar)"]].concat(ds.map(y=>[y.nome,y.nome])),x.div)+(d?`<p class="note" style="margin:0 0 8px">Faltam ${d.faltam} parcelas de ${fmt(d.parcela)}.</p>`:cr("Parcelas que faltam","c.n",num(x.n),"ex.: 18")+cr("Valor de cada parcela (R$)","c.v",num(x.v),"ex.: 1.000,00"))
         +cr("Desconto oferecido (%)","c.desc",num(x.desc),"ex.: 35")+cr("ou o valor para quitar (R$)","c.valor",num(x.valor),"o que o banco pede")+cr("Quanto vocês têm para isso (R$)","c.tenho",x.tenho,"para ver se sobra reserva")+cr("Juros do contrato (% ao mês), se souber","c.juros",num(x.juros),"opcional");}
@@ -3436,7 +3544,7 @@ const AS=(()=>{
     return u.dec.map(d=>{const a=acompanhar(d),id=jsAttr(d.id);
       return `<div class="card as-dec"><b>${esc(d.titulo)}</b><p class="note" style="margin:4px 0">${String(d.em||"").split("-").reverse().join("/")}${d.valor?" · "+fmt(d.valor):""}</p>
         ${(d.passos||[]).map((p,i)=>`<label style="display:flex;align-items:center;gap:10px;min-height:44px;border-top:1px solid var(--border)"><input type="checkbox" style="width:22px;height:22px;accent-color:#0f766e" ${p.feito?"checked":""} onchange="AS.feito('${id}',${i},this.checked)"><span style="flex:1">${esc(p.t)}</span></label>`).join("")}
-        ${a.length?`<p class="note" style="margin:8px 0 4px"><b>Sobra do mês: planejado × o que aconteceu</b></p>${a.map(x=>linha(`${lbl(x.ym)} · planejado ${fmt0(x.plano)}`,"real "+fmt0(x.real),x.real<x.plano?"var(--rose)":"var(--teal)")).join("")}<p class="note">O real inclui tudo o que entrou e saiu, também 13º e férias.</p>`
+        ${a.length?`<p class="note" style="margin:8px 0 4px"><b>Sobra do mês: planejado × o que aconteceu</b></p>${a.map(x=>linha(`${lbl(x.ym)} · planejado ${fmt0(x.plano)}`,"real "+fmt0(x.real),x.real<x.plano?"var(--rose)":"var(--teal)")).join("")}<p class="note">O real inclui tudo o que entrou e saiu no mês.</p>`
           :`<p class="note">A comparação aparece quando fechar ${d.previsto&&d.previsto[0]?lbl(d.previsto[0].ym):"o próximo mês"}.</p>`}
         <button class="btn" style="min-height:44px" onclick="AS.apagar('${id}',this)">🗑 Apagar</button></div>`;}).join("")+`<p class="note">As decisões ficam só neste celular.</p>`;}
   const avisarTela=()=>{if(document.getElementById("cpChat")&&typeof CP!=="undefined"&&CP.iaRedesenha)CP.iaRedesenha();else render();};
@@ -3448,29 +3556,30 @@ const AS=(()=>{
     if(pronto(u.aba))abertos={1:false,2:true};guarda();}
   // começar uma pergunta nova pela conversa (o que é fato, como valor do banco e reserva, continua)
   function comecar(t){if(t==="decisoes")return{tipo:t};if(!TIPOS[t])return null;abertos={};u.aba=t;
-    if(t==="extra"){u.extra=0;u.quitar={};u.liquido=false;}if(t==="sem"){u.tirar={};u.lugar=0;}
+    if(t==="extra"){u.extra=0;u.quitar={};u.liquido=false;}if(t==="quitar")u.q=zero().q;if(t==="sem"){u.tirar={};u.lugar=0;}
     if(t==="desconto")u.c=Object.assign(zero().c,{rende:u.c.rende,tenho:u.c.tenho});
     if(t==="comparar"){u.A=zero().A;u.B=zero().B;u.troca="";}
     guarda();return{tipo:t};}
 
   const api={
-    estado:()=>u,projetar,resumir,dividas,plano,opcoes,semIsso,comparar,avaliar,itensMedios,interpretar,aplicar,textoDe,paraGemini,tela,
+    estado:()=>u,quitacao,projetar,resumir,dividas,plano,opcoes,semIsso,comparar,avaliar,itensMedios,interpretar,aplicar,textoDe,paraGemini,tela,
     divida(n){u.c=Object.assign({},u.c,{div:String(n),n:"",v:"",juros:""});guarda();render();},
     campo(k,v){const[g,n]=k.split(":");
       if(/^c\./.test(k)){const c=k.slice(2);if(!(c in u.c)||c==="div")return;u.c[c]=String(v).trim()===""?"":num(v);
         const outro={desc:"valor",valor:"desc"}[c];if(outro&&u.c[c]!==""){u.c[outro]="";const e=typeof document.querySelector==="function"&&document.querySelector('[data-as="c.'+outro+'"]');if(e)e.value="";}
         guarda();redesenha();return;}
+      if(/^q\./.test(k)){const c=k.slice(2);if(c==="desc"||c==="tenho"||c==="sobrar"){u.q[c]=String(v).trim()===""?"":num(v);guarda();redesenha();}return;}
       if(n!==undefined&&(g==="banco"||g==="desc")){const nome=k.slice(g.length+1);if(String(v).trim()==="")delete u[g][nome];else u[g][nome]=num(v);}
       else if(/^[AB]\./.test(k)){const o=u[k[0]],c=k.slice(2);o[c]=c==="nome"?String(v).slice(0,40):num(v);}
       else if(k==="troca")u.troca=String(v);else if(["extra","lugar","renda","meses"].includes(k))u[k]=num(v);
       else if(k==="guardado"||k==="venda")u[k]=String(v).trim()===""?"":num(v);
       guarda();redesenha();},
-    marcaUm(g,id,on){if(g!=="quitar"&&g!=="tirar")return;if(on)u[g][id]=1;else delete u[g][id];guarda();redesenha();},
+    marcaUm(g,id,on){const o=g==="q"?u.q.alvos:g==="quitar"||g==="tirar"?u[g]:null;if(!o)return;if(on)o[id]=1;else delete o[id];guarda();redesenha();},
     grupo(g){u.tirar=g==="carro"?marcar(ehCarro):g==="dividas"?marcar(ehDiv):{};guarda();render();},
     aba(a){u.aba=a;entendi="";guarda();render();},
     perguntar(){const e=document.getElementById("asPerg"),t=e?e.value.trim():"";if(!t)return;const x=interpretar(t);
       if(x&&x.tipo==="decisoes")entendi=u.dec.length?"As decisões guardadas estão no fim desta tela.":"Ainda não há decisões guardadas.";
-      else if(x&&aplicar(x))entendi="Entendi: "+({desconto:"avaliar se vale quitar; veja abaixo.",extra:`vai entrar ${fmt(num(u.extra))}; veja as opções.`,sem:`tirar ${Object.keys(u.tirar).length} gasto(s).`,comparar:`comparar ${fmt(num(u.A.mensal))} com ${fmt(num(u.B.mensal))} por mês.`})[x.tipo];
+      else if(x&&aplicar(x))entendi="Entendi: "+({quitar:"ver como fica quitando; veja abaixo.",desconto:"avaliar se vale quitar; veja abaixo.",extra:`vai entrar ${fmt(num(u.extra))}; veja as opções.`,sem:`tirar ${Object.keys(u.tirar).length} gasto(s).`,comparar:`comparar ${fmt(num(u.A.mensal))} com ${fmt(num(u.B.mensal))} por mês.`})[x.tipo];
       else entendi="Não entendi essa. Tente “ganhei 10 mil”, “sem o carro”, “35% de desconto para quitar o carro” ou “escola de 900 ou 1.200”. Ou pergunte na bolha 💭.";
       render();},
     abrir(a){if(a)u.aba=a;entendi="";if(typeof CP!=="undefined"&&CP.iaFechar)CP.iaFechar();try{HUB.abrir("casa");}catch(e){}go("assessor");},
@@ -3478,6 +3587,7 @@ const AS=(()=>{
     chamada:()=>`<button class="btn" id="asChamada" style="width:100%;min-height:48px;margin-bottom:12px;text-align:left;white-space:normal" onclick="go('assessor')">🧭 <b>Assessor</b>: e se entrar um dinheiro, tirar o carro, mudar de escola?</button>`,
     pronto,faltam,pensar,passosDe,escolhas,decidir,acompanhar,passosHtml,decisoesHtml,responder,comecar,
     abriu(n,on){abertos[n]=!!on;},
+    eventos,conta13(on){u.sem13=!on;guarda();render();},
     marcarGrupo(g){u.tirar=g==="carro"?marcar(ehCarro):g==="dividas"?marcar(ehDiv):{};abertos={1:!u.venda,2:!!u.venda};guarda();},
     // lê os campos do passo 1 que estão na tela ou na conversa
     usar(onde){const e=document.getElementById(onde==="chat"?"asPassosChat":"asPassosTela");if(!e||!e.querySelectorAll)return false;
@@ -4463,7 +4573,7 @@ const FB_DOC="casas/principal";
 // Versão do app/formato. Vai no documento da nuvem e as REGRAS do Firestore exigem v >= esta versão
 // para gravar: apps antigos (ainda abertos em algum aparelho) não conseguem mais sobrescrever os
 // dados. Se a nuvem tiver uma versão MAIOR que a deste app, ele para de gravar e pede para recarregar.
-const APP_VERSAO_TXT="2026.12.28-5";
+const APP_VERSAO_TXT="2026.12.28-6";
 // número inteiro da versão, tirado do texto: "2026.10.02-9" → 2026100209 (sobe a cada publicação)
 const APP_VERSAO=(t=>{const m=t.match(/^(\d{4})\.(\d{2})\.(\d{2})-(\d+)$/);return m?+(m[1]+m[2]+m[3]+m[4].padStart(2,"0")):0;})(APP_VERSAO_TXT);
 marcarVersaoLocal();
@@ -8276,7 +8386,7 @@ const MODOS={rapido:["gemini-3.5-flash-lite","gemini-flash-lite-latest","gemini-
   capricho:["gemini-3-flash-preview","gemini-3.6-flash","gemini-3.5-flash-lite","gemini-3.8-flash","gemini-flash-lite-latest","gemini-3.1-flash-lite"]};
 const NOMES={"gemini-3.5-flash-lite":"3.5 Flash-Lite","gemini-flash-lite-latest":"Flash-Lite mais recente","gemini-3.1-flash-lite":"3.1 Flash-Lite","gemini-3-flash-preview":"3 Flash","gemini-3.6-flash":"3.6 Flash","gemini-3.8-flash":"3.8 Flash"};
 const leve=m=>/flash-lite/.test(m);
-CP.iaTempos={corrida:{rapido:4000,capricho:9000},espera:30000,total:45000,pausa:3000}; // ms (os testes encurtam)
+CP.iaTempos={corrida:{rapido:4000,capricho:9000},espera:30000,pedaco:12000,total:45000,pausa:3000}; // ms (os testes encurtam); pedaco = silêncio no meio da escrita
 const CH_MODO=KEY+"__ia_modo";
 const modo=()=>{try{return localStorage.getItem(CH_MODO)==="capricho"?"capricho":"rapido";}catch(e){return"rapido";}};
 const UNS=["un","kg","g","L","pct","cx","dz"];
@@ -8285,7 +8395,7 @@ const TXT={type:"STRING"};
 const NUM={type:"NUMBER"},UN={type:"STRING",enum:UNS},ACOES=["tirar","quantidade","pego"];
 const lista_=(props,obr)=>({type:"ARRAY",items:{type:"OBJECT",properties:props,required:obr}});
 // propertyOrdering: "resposta" vem primeiro para o texto aparecer enquanto ele escreve
-const ESQUEMA={type:"OBJECT",properties:{resposta:TXT,topicos:lista_({titulo:TXT,texto:TXT},["titulo","texto"]),nota:TXT,itens:lista_({nome:TXT,qtd:NUM,un:UN},["nome","qtd","un"]),mudar:lista_({acao:{type:"STRING",enum:ACOES},nome:TXT,qtd:NUM,un:UN},["acao","nome"]),buscar:TXT,sugestoes:{type:"ARRAY",items:TXT},simular:{type:"OBJECT",properties:{tipo:{type:"STRING",enum:["extra","sem","comparar","visao","desconto"]},valor:NUM,desconto:NUM,meses:NUM,alvos:{type:"ARRAY",items:TXT},valores:{type:"ARRAY",items:NUM}},required:["tipo"]}},
+const ESQUEMA={type:"OBJECT",properties:{resposta:TXT,topicos:lista_({titulo:TXT,texto:TXT},["titulo","texto"]),nota:TXT,itens:lista_({nome:TXT,qtd:NUM,un:UN},["nome","qtd","un"]),mudar:lista_({acao:{type:"STRING",enum:ACOES},nome:TXT,qtd:NUM,un:UN},["acao","nome"]),buscar:TXT,sugestoes:{type:"ARRAY",items:TXT},simular:{type:"OBJECT",properties:{tipo:{type:"STRING",enum:["quitar","extra","sem","comparar","visao","desconto"]},valor:NUM,desconto:NUM,sobrar:NUM,meses:NUM,alvos:{type:"ARRAY",items:TXT},valores:{type:"ARRAY",items:NUM}},required:["tipo"]}},
   required:["resposta"],propertyOrdering:["resposta","topicos","nota","itens","mudar","buscar","simular","sugestoes"]};
 const ESQUEMA_FOTO={type:"OBJECT",properties:{produto:TXT},required:["produto"]};
 const ia={msgs:[],ocupado:false,conversa:0};
@@ -8305,7 +8415,9 @@ Responda SOMENTE com um JSON neste formato:
 - Responda direto sempre que der para supor com bom senso, e diga o que supôs (ex.: cardápio ou semana sem número de pessoas = 2 adultos). Só se faltar algo essencial (ex.: "quero fazer um jantar"), faça UMA pergunta curta em "resposta" e ponha as opções em "sugestoes".
 - Festas e receitas: calcule pelo número de pessoas e diga a conta em uma linha.
 - Nas análises, use primeiro as COMPARAÇÕES já calculadas pelo app; não refaça contas de cabeça.
-- "simular": quando a pergunta for sobre o futuro do dinheiro (um valor que vai entrar, quitar dívidas, ficar sem um gasto, escolher entre dois preços, quanto vai sobrar), devolva {"tipo":"extra"|"sem"|"comparar"|"visao","valor":10000,"meses":12,"alvos":["carro","dívidas"],"valores":[900,1200]}. Use "desconto" quando falarem em desconto ou preço para quitar uma dívida: {"tipo":"desconto","desconto":35,"valor":0,"alvos":["carro"]} ("valor" é quanto o banco pede para quitar). Em "sem", ponha em "alvos" o que sai; em "comparar", ponha em "valores" os dois preços por mês (duas escolas, atividades, planos, aluguéis). NÃO faça a conta nem cite resultados: o app calcula com os dados de verdade e mostra logo abaixo. Em "resposta" diga em uma frase o que entendeu.
+- Seja um consultor atento, não um leitor de números: responda primeiro o que foi perguntado (com o número), depois o porquê em uma frase, depois 2 ou 3 ideias práticas e diferentes entre si (pagar uma parte, esperar, negociar, cortar), cada uma com o número que a sustenta. "E se for 30%?", "não entendi" e afins continuam a pergunta anterior: em "não entendi", explique de outro jeito, com palavras simples.
+- Nunca invente motivo nem número. Se os dados não explicam, diga que não dá para saber e pergunte o que falta.
+- "simular": quando a pergunta for sobre o futuro do dinheiro (um valor que vai entrar, quitar dívidas, ficar sem um gasto, escolher entre dois preços, quanto vai sobrar), devolva {"tipo":"extra"|"sem"|"comparar"|"visao","valor":10000,"meses":12,"alvos":["carro","dívidas"],"valores":[900,1200]}. Use "quitar" quando perguntarem como ficam pagando o carro, as dívidas ou tudo, que desconto precisariam ou quando conseguiriam: {"tipo":"quitar","alvos":["carro"],"desconto":0,"valor":0,"sobrar":0} ("valor" é quanto a pessoa tem; "sobrar", quanto quer que sobre depois). Use "desconto" quando falarem em desconto ou preço para quitar uma dívida: {"tipo":"desconto","desconto":35,"valor":0,"alvos":["carro"]} ("valor" é quanto o banco pede para quitar). Em "sem", ponha em "alvos" o que sai; em "comparar", ponha em "valores" os dois preços por mês (duas escolas, atividades, planos, aluguéis). NÃO faça a conta nem cite resultados: o app calcula com os dados de verdade e mostra logo abaixo. Em "resposta" diga em uma frase o que entendeu.
 - Não invente preços: cite apenas os que estão nos dados do app.
 - "resposta": só 1 ou 2 frases curtas (a conclusão). Quando houver vários pontos (análise, comparação, cardápio, passo a passo), ponha CADA UM em "topicos": "titulo" com 2 a 4 palavras começando por um emoji que combine (📈 subiu, 📉 caiu, ⚠️ atenção, 💡 dica) e "texto" com uma frase. Ressalvas (é estimativa, correlação não é causa) vão só em "nota".
 - Quando pedirem análise, raio-x, tendência ou correlação, responda como um analista: até 5 tópicos, do mais importante para o menos, cada um com o número que sustenta, e o último dizendo o que dá para fazer. Fale do que MUDOU (quanto e para onde) e do que fazer; não liste número que ficou igual. Diga quando os dados não bastam.
@@ -8433,7 +8545,7 @@ CP.iaInterpretar=function(texto){let j=null;const t=String(texto||"").trim().rep
   const sugestoes=(Array.isArray(j.sugestoes)?j.sugestoes:[]).map(x=>String(x||"").trim().slice(0,90)).filter(Boolean).slice(0,3);
   const topicos=(Array.isArray(j.topicos)?j.topicos:[]).slice(0,10).map(x=>({titulo:String(x&&x.titulo||"").trim().slice(0,60),texto:String(x&&x.texto||"").trim().slice(0,400)})).filter(x=>x.titulo||x.texto);
   const out={resposta:String(j.resposta||"").slice(0,4000),topicos,nota:String(j.nota||"").trim().slice(0,300),itens,mudar,buscar:String(j.buscar||"").trim().slice(0,60),sugestoes},s=j.simular;
-  if(s&&typeof s==="object"&&["extra","sem","comparar","visao","desconto"].includes(s.tipo))out.simular={tipo:s.tipo,valor:Math.max(0,+s.valor||0),desconto:Math.min(100,Math.max(0,+s.desconto||0)),meses:Math.min(60,Math.max(0,+s.meses||0)),
+  if(s&&typeof s==="object"&&["quitar","extra","sem","comparar","visao","desconto"].includes(s.tipo))out.simular={tipo:s.tipo,valor:Math.max(0,+s.valor||0),sobrar:Math.max(0,+s.sobrar||0),desconto:Math.min(100,Math.max(0,+s.desconto||0)),meses:Math.min(60,Math.max(0,+s.meses||0)),
     alvos:(Array.isArray(s.alvos)?s.alvos:[]).slice(0,8).map(a=>String(a).slice(0,40)),valores:(Array.isArray(s.valores)?s.valores:[]).slice(0,2).map(v=>Math.max(0,+v||0))};
   return out;};
 // o texto de "resposta" enquanto o JSON ainda está chegando
@@ -8444,6 +8556,7 @@ function erroTxt(status,msg){
   if(status===429)return"Chegou no limite do plano grátis. Espere um pouco e tente de novo (o limite do dia volta de madrugada).";
   return"O Gemini não aceitou o pedido (erro "+status+"). Tente de novo daqui a pouco.";}
 const OCUPADO="O Google está sobrecarregado agora (o plano grátis sente primeiro). Toque em “Tentar de novo” daqui a um minuto.";
+const PAREI="Parei. Nada foi respondido.";
 const SEM_REDE="Não consegui falar com o Google. Confira a internet e toque em “Tentar de novo”.";
 
 // memória deste aparelho: quem está descansando e quem respondeu por último
@@ -8460,13 +8573,13 @@ const ateVirarODia=()=>{const d=new Date();d.setUTCHours(8,0,0,0);if(d.getTime()
 async function descobrir(){if(Date.now()-saude().visto<864e5)return;
   try{const j=await(await fetch(URL_API.slice(0,-1)+"?pageSize=200",{headers:{"x-goog-api-key":chave()}})).json();
     const s=saude();s.novos=(j.models||[]).map(x=>String(x.name||"").replace("models/","")).filter(n=>/^gemini-([3-9]|[1-9]\d)(\.\d+)?-flash(-lite)?(-preview)?$/.test(n)).slice(0,10);s.visto=Date.now();guarda(s);}catch(e){}}
-async function tentar(m,corpo,abertos,chegando){const ac=new AbortController();let t,txt="";const arma=()=>{clearTimeout(t);t=setTimeout(()=>ac.abort(),CP.iaTempos.espera);};arma();abertos.add(ac); // o tempo conta do último pedaço
+async function tentar(m,corpo,abertos,chegando){const ac=new AbortController();let t,txt="";const arma=()=>{clearTimeout(t);t=setTimeout(()=>ac.abort(),txt?CP.iaTempos.pedaco:CP.iaTempos.espera);};arma();abertos.add(ac); // o tempo conta do último pedaço
   let erroNoMeio=null;const pedaco=j=>{if(j&&j.error){erroNoMeio=j.error;return;}const c=j&&j.candidates&&j.candidates[0];txt+=((c&&c.content&&c.content.parts)||[]).map(p=>p.text||"").join("");};
   const linha=l=>{if(!l.startsWith("data:"))return false;try{pedaco(JSON.parse(l.slice(5)));return true;}catch(e){return false;}};
   try{const r=await fetch(URL_API+m+":streamGenerateContent?alt=sse",{method:"POST",headers:{"Content-Type":"application/json","x-goog-api-key":chave()},body:corpo,signal:ac.signal});
     if(!r.ok){const j=await r.json().catch(()=>({}));return{status:r.status,erro:(j&&j.error)||{}};}
     if(r.body&&r.body.getReader){const rd=r.body.getReader(),dec=new TextDecoder();let resto="",bruto="",veio=false;
-      for(;;){const x=await rd.read();if(x.done)break;arma();const s=dec.decode(x.value,{stream:true});bruto+=s;resto+=s;const ls=resto.split("\n");resto=ls.pop();ls.forEach(l=>{if(linha(l))veio=true;});if(txt)chegando(m,txt);}
+      for(;;){const x=await rd.read();if(x.done)break;const s=dec.decode(x.value,{stream:true});bruto+=s;resto+=s;const ls=resto.split("\n");resto=ls.pop();ls.forEach(l=>{if(linha(l))veio=true;});arma();if(txt)chegando(m,txt);}
       if(linha(resto))veio=true;
       if(!veio){try{[].concat(JSON.parse(bruto)).forEach(pedaco);}catch(e){}}}
     else pedaco(await r.json().catch(()=>null));
@@ -8479,7 +8592,7 @@ function corrida(lista,corpo,md){return new Promise((ok,erro)=>{
   const T=CP.iaTempos,abertos=new Set(),voo=new Map(),f={ocupado:false,limite:false,recusa:0,sumiu:false};let i=0,fim=false,espera=0,teto=0,dono=null;
   const armaTeto=()=>{clearTimeout(teto);teto=setTimeout(()=>{voo.forEach((t,m)=>descansa(m,6e5));f.ocupado=true;acabar();erro(f);},T.total);};
   // começou a escrever: não precisa chamar mais ninguém (se ele cair no meio, a corrida segue)
-  const chegando=(m,txt)=>{if(fim)return;if(!dono){dono=m;clearTimeout(espera);clearTimeout(teto);}if(dono===m)mostrarParcial(CP.iaParcial(txt));};
+  const chegando=(m,txt)=>{if(fim)return;if(!dono){dono=m;clearTimeout(espera);armaTeto();}if(dono===m)mostrarParcial(CP.iaParcial(txt));}; // escrevendo também tem teto
   const acabar=()=>{fim=true;clearTimeout(espera);clearTimeout(teto);abertos.forEach(a=>a.abort());};
   const falhou=(m,x)=>{if(dono===m){dono=null;mostrarParcial("");armaTeto();}const st=x.status,msg=String((x.erro&&x.erro.message)||"");
     if(st===401||st===403||(st===400&&/api key/i.test(msg))){acabar();erro(new Error(erroTxt(st,msg)));return;}
@@ -8497,6 +8610,7 @@ function corrida(lista,corpo,md){return new Promise((ok,erro)=>{
       if(x.ok&&x.txt){voo.forEach((t,o)=>{if(Date.now()-t>=T.corrida[md])descansa(o,12e4);});acabar();ok({txt:x.txt,m,demorou:Date.now()-desde});return;}
       if(x.ok){acabar();erro(new Error("O Gemini não devolveu resposta. Tente escrever de outro jeito."));return;}
       falhou(m,x);}).catch(e=>{acabar();erro(e);});};
+  ia.abortar=()=>{acabar();erro(new Error(PAREI));}; // botão Parar
   armaTeto();
   proximo();});}
 function mostrarParcial(t){ia.parcial=t;const e=$("iaParcial");if(!e)return;e.textContent=CP.iaVerNomes(t);e.style.display=t?"":"none";const d=t&&e.parentNode&&e.parentNode.querySelector(".ia-pensa");if(d)d.scrollIntoView({block:"end"});}
@@ -8508,7 +8622,7 @@ async function chamar(historico,sistema,esquema){const corpo=JSON.stringify({sys
     catch(e){if(e instanceof Error)throw e;f=e;}
     if(f.sumiu)await descobrir();
     if(!(f.ocupado||f.sumiu)||Date.now()-ini>CP.iaTempos.total/2)break; // 2ª volta só quando a recusa veio rápido
-    if(!volta){ia.tentando=2;desenhar();await new Promise(r=>setTimeout(r,CP.iaTempos.pausa));}}
+    if(!volta){ia.tentando=2;desenhar();await new Promise(r=>setTimeout(r,CP.iaTempos.pausa));if(ia.parado)throw new Error(PAREI);}}
   throw new Error(f.ocupado?OCUPADO:f.limite?erroTxt(429,""):f.recusa?erroTxt(f.recusa,""):SEM_REDE);}
 
 // a conta de "e se?" é do Assessor, aqui no aparelho; este cartão nunca volta para o Google
@@ -8516,15 +8630,17 @@ function calculo(x,pergunta){if(typeof AS==="undefined")return false;
   if(x.tipo==="decisoes"){ia.msgs.push({de:"app",casa:true,local:true,sim:x,texto:""});return true;}
   if(x.tipo==="extra"&&!(x.valor>0)){const l=AS.interpretar(pergunta);if(l&&l.valor)x.valor=l.valor;else return false;} // o filtro escondeu o valor: ele continua aqui
   if(x.tipo==="desconto"){const l=AS.interpretar(pergunta);if(l&&l.tipo==="desconto"){x.desconto=x.desconto||l.desconto;x.valor=x.valor||l.valor;x.tenho=l.tenho;}}
+  if(x.tipo==="quitar"){const k=ultimaSim(),l=AS.interpretar(pergunta,k<0?null:ia.msgs[k].sim);if(l&&l.tipo==="quitar")x=Object.assign({},x,l);}
   if(x.tipo!=="comparar"&&!(x.alvos&&x.alvos.length))x.alvos=[pergunta]; // ele não disse o quê: o app procura na própria pergunta
   if(!AS.aplicar(x))return false;ia.msgs.push({de:"app",casa:true,local:true,sim:x,pergunta,texto:AS.textoDe(x)});return true;}
-function simular(t){const x=typeof AS!=="undefined"&&AS.interpretar(t);if(!x)return false;
+function simular(t){const k=ultimaSim(),x=typeof AS!=="undefined"&&AS.interpretar(t,k<0?null:ia.msgs[k].sim);if(!x)return false;
   ia.aviso=null;const eu={de:"eu",texto:t,casa:true,local:true};ia.msgs.push(eu);if(!calculo(x,t)){ia.msgs.pop();return false;}desenhar();return true;}
 CP.iaAssessor=function(k){const m=ia.msgs[k];if(m&&m.sim)AS.aplicar(m.sim);AS.abrir();};
 // os quatro passos acontecem aqui na conversa: perguntar, pensar, próximos passos e guardar. Nada disso sai do aparelho.
 const refaz=k=>{const m=ia.msgs[k];if(m&&m.sim){m.texto=AS.textoDe(m.sim);desenhar();}};
 CP.iaPasso=function(k){if(AS.usar("chat"))refaz(k);};
 CP.iaGrupo=function(k,g){AS.marcarGrupo(g);refaz(k);};
+CP.iaParar=function(){if(ia.ocupado&&ia.parar)ia.parar();};
 CP.iaDecidir=function(k,id){const m=ia.msgs[k];if(m&&m.sim&&AS.decidir(m.sim.tipo,id)){m.decidiu=true;desenhar();}};
 CP.iaComecar=function(t){const x=typeof AS!=="undefined"&&AS.comecar(t);if(!x)return;ia.aviso=null;
   ia.msgs.push({de:"app",casa:true,local:true,sim:x,texto:t==="decisoes"?"":AS.textoDe(x)});desenhar();};
@@ -8533,8 +8649,8 @@ CP.iaRedesenha=()=>desenhar();
 CP.iaComentar=function(t){CP.iaAbrir();if(!chave()||ia.ocupado)return;return pedir({de:"eu",texto:t,casa:true,local:true,comentar:true},()=>chamar([{role:"user",parts:[{text:t}]}]));};
 
 // uma pergunta (ou foto) e a resposta dela
-async function pedir(eu,fazer){const conversa=ia.conversa;ia.msgs.push(eu);ia.ocupado=true;ia.tentando=0;ia.parcial="";desenhar();
-  try{const x=await fazer(),r=CP.iaInterpretar(x.txt);
+async function pedir(eu,fazer){const conversa=ia.conversa;ia.msgs.push(eu);ia.ocupado=true;ia.parado=false;ia.abortar=null;ia.tentando=0;ia.parcial="";desenhar();
+  try{const x=await Promise.race([fazer(),new Promise((_,nao)=>{ia.parar=()=>{ia.parado=true;if(ia.abortar)ia.abortar();nao(new Error(PAREI));};})]),r=CP.iaInterpretar(x.txt);
     if(conversa===ia.conversa)ia.msgs.push(Object.assign({de:"ia",texto:r.resposta,topicos:r.topicos,nota:r.nota,itens:r.itens,buscar:r.buscar,sugestoes:r.sugestoes,quem:x.quem,casa:eu.casa,local:eu.local,lid:eu.lid},mudancas(r.mudar,eu.lid)));
     if(conversa===ia.conversa&&r.simular&&!eu.comentar)calculo(r.simular,eu.original||eu.texto);}
   catch(e){if(conversa===ia.conversa){eu.erro=true;ia.msgs.push({de:"erro",erro:true,texto:(e&&e.message)||"Não deu certo."});}}
@@ -8635,7 +8751,7 @@ CP.iaFormata=function(t){
 const topicosHtml=m=>(m.topicos||[]).map(x=>`<div class="ia-top"><b>${esc(CP.iaVerNomes(x.titulo))}</b><div>${destaca(esc(CP.iaVerNomes(x.texto)))}</div></div>`).join("")+(m.nota?`<p class="note ia-nota">${esc(CP.iaVerNomes(m.nota))}</p>`:"");
 // entradas guiadas do Assessor: funcionam sem chave e sem enviar nada
 function botaoAssessor(){if(typeof AS==="undefined")return"";const b=(t,acao,cl)=>`<button class="btn ${cl}" style="min-height:48px;white-space:normal" onclick="${acao}">${t}</button>`;
-  return `<p class="note" style="margin:0 0 6px">🧭 <b>Decidir com calma</b> (feito no celular, nada é enviado)</p><div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:12px">${[["extra","💰 Entrou dinheiro"],["desconto","🏷️ Deram desconto"],["sem","✂️ E se eu não tivesse"],["comparar","⚖️ Comparar escolhas"],["decisoes","📌 Minhas decisões"]].map(([k,t])=>b(t,`CP.iaComecar('${k}')`,"ia-comecar ia-com-"+k)).join("")}${b("🧭 Abrir o Assessor","AS.abrir('visao')","ia-vai-assessor")}</div>`;}
+  return `<p class="note" style="margin:0 0 6px">🧭 <b>Decidir com calma</b> (feito no celular, nada é enviado)</p><div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:12px">${[["quitar","💳 Quitar tudo"],["extra","💰 Entrou dinheiro"],["desconto","🏷️ Deram desconto"],["sem","✂️ E se eu não tivesse"],["comparar","⚖️ Comparar escolhas"],["decisoes","📌 Minhas decisões"]].map(([k,t])=>b(t,`CP.iaComecar('${k}')`,"ia-comecar ia-com-"+k)).join("")}${b("🧭 Abrir o Assessor","AS.abrir('visao')","ia-vai-assessor")}</div>`;}
 function botaoRaioX(){return `<button class="btn ia-raiox" style="display:block;width:100%;min-height:44px;margin-bottom:8px;text-align:left;white-space:normal" onclick="CP.iaRaioX()">📊 Raio-x feito pelo app <span class="note" style="margin:0">(na hora, sem enviar nada)</span></button>`;}
 function sobreHtml(){const v=CP.iaSobre();return `<details style="margin-bottom:12px"><summary class="note" style="min-height:44px;display:flex;align-items:center">▸ 🏡 Sobre a nossa casa${v.trim()?" ✓":""} (o Gemini lê junto)</summary><textarea id="iaSobre" rows="3" maxlength="400" aria-label="sobre a nossa casa" placeholder="ex.: somos 2 adultos; não comemos peixe; compra grande uma vez por mês" style="width:100%;font-size:16px" oninput="CP.iaSobre(this.value)">${esc(v)}</textarea><p class="note" style="margin:4px 0 0">Vai para o Google junto de cada pergunta. Fica só neste celular: a outra pessoa escreve no dela. Não ponha nomes nem endereço.</p></details>`;}
 function fotoHtml(){return ia.foto?`<div class="card" id="iaFotoAviso" role="alert" style="border-color:#b45309"><b>📷 Enviar esta foto?</b><img src="data:image/jpeg;base64,${ia.foto}" alt="foto escolhida" onload="this.parentNode.scrollIntoView({block:'end'})" style="display:block;max-width:100%;max-height:240px;margin:8px auto">
@@ -8676,7 +8792,7 @@ function desenhar(){const c=$("iaCorpo"),pe=$("iaPe");if(!c||!pe)return;const te
   ["rapido","capricho"].forEach(x=>{const b=$("iaModo-"+x);if(b){b.setAttribute("aria-pressed",String(modo()===x));b.className="btn"+(modo()===x?" primary":"");}});
   c.innerHTML=!tem?`${setup()}${botaoAssessor()}${botaoRaioX()}${ia.msgs.map((m,k)=>m.de==="app"?balao(m,k):"").join("")}`:`${opcaoCasa()}${sobreHtml()}${ia.msgs.length?ia.msgs.map(balao).join(""):`<p class="note">Peça ajuda com a lista, os preços ou as contas. O Gemini só sugere: nada entra sem você tocar. Ele pode errar.</p>${exemplos()}`}
     ${avisoHtml()}${fotoHtml()}
-    ${ia.ocupado?`<div class="card ia-ele" id="iaParcial" style="white-space:pre-wrap;${ia.parcial?"":"display:none"}">${esc(CP.iaVerNomes(ia.parcial||""))}</div><div class="ia-pensa" role="status"><span aria-hidden="true">💭</span> ${ia.tentando===2?"O Google está ocupado, tentando de novo":ia.tentando?"Demorando um pouco, chamando mais um":"Pensando"}<i></i><i></i><i></i></div>`:""}
+    ${ia.ocupado?`<div class="card ia-ele" id="iaParcial" style="white-space:pre-wrap;${ia.parcial?"":"display:none"}">${esc(CP.iaVerNomes(ia.parcial||""))}</div><div class="ia-pensa" role="status"><span aria-hidden="true">💭</span> ${ia.tentando===2?"O Google está ocupado, tentando de novo":ia.tentando?"Demorando um pouco, chamando mais um":"Pensando"}<i></i><i></i><i></i></div><button class="btn ia-parar" style="min-height:44px;margin-top:8px" onclick="CP.iaParar()">✕ Parar</button>`:""}
     <details style="margin-top:12px"><summary class="note" style="min-height:44px;display:flex;align-items:center">▸ O que vai junto com a pergunta</summary><pre class="note" style="white-space:pre-wrap;font-family:inherit">${esc(CP.iaContexto())}</pre></details>
     ${ia.msgs.length?`<details><summary class="note" style="min-height:44px;display:flex;align-items:center">▸ Perguntas de exemplo</summary>${exemplos()}</details>`:""}
     <details><summary class="note" style="min-height:44px;display:flex;align-items:center">▸ 🛡️ Palavras que nunca saem do aparelho</summary><p class="note" style="margin:0 0 6px">Nomes, empresa, bairro… separados por vírgula. CPF, cartão, telefone, e-mail, senha e endereço o filtro já procura. Ele é básico e não vale para fotos.</p><textarea id="iaPalavras" rows="2" aria-label="palavras protegidas" style="width:100%;font-size:16px" onchange="CP.iaPalavras(this.value)">${esc(palavrasTxt())}</textarea></details>
