@@ -271,7 +271,7 @@ const KEY="financas-v2";
 const DEFAULT={titulo:"Minhas Finanças",meses:SEED,tipos:{...FIXO_DEFAULT},
   meta:{alvo:0,atual:0,aporte:0,taxa:8},
   simg:{texto:"",itens:[],extras:[],guardado:{total:0,meses:0},base:null,salBase:null,baseOver:{},retirada:0,reserva:0,sobraMin:0,cenarios:[],horizonte:12,simView:"reforco"},
-  futuros:[],pagos:PAGOS_SEED,alertEmail:"",movs:{},catsUser:[],catsUserCores:{},catConta:{},catContaCores:{},vencDia:{},detalhavel:{},metasCurto:[],aloc:{montante:0,itens:{}},aportes:[],parcelas:{},provMetodo:{},prevSel:["__total__"],metasCat:{},visSel:"todos",sobraAlvo:0,_aparelhos:{},
+  futuros:[],pagos:PAGOS_SEED,alertEmail:"",movs:{},catsUser:[],catsUserCores:{},catConta:{},catContaCores:{},vencDia:{},detalhavel:{},metasCurto:[],aloc:{montante:0,itens:{}},aportes:[],parcelas:{},provMetodo:{},prevSel:["__total__"],metasCat:{},visSel:"todos",sobraAlvo:0,_aparelhos:{},adm:null,
   folha:{bruto:0,creche:0,pgbl:0,va:0,seguro:0,vaCred:0,dep:0,inssManual:null,irrfManual:null,outros:[]},
   folhaCfg:{inssTetoSal:8475.55,inssTeto:988.07,depDed:189.59,inssFaixas:[[1621.00,7.5],[2902.84,9],[4354.27,12],[8475.55,14]],
     irrf:[[2428.80,0,0],[2826.65,7.5,182.16],[3751.05,15,394.16],[4664.68,22.5,675.49],[999999999,27.5,908.73]],
@@ -424,6 +424,7 @@ function avisoSalvar(falhou){if(typeof document==="undefined"||!document.body)re
   e.style.display="block";}
 let saveT=null;
 function save(){
+  if(typeof PAPEL!=="undefined"&&PAPEL&&PAPEL.barrar())return; // usuária sem PIN: volta ao que estava
   clearTimeout(saveT);
   state._atualizadoEm=Date.now();
   document.getElementById("savestate").textContent="Salvando…";
@@ -456,12 +457,15 @@ function carimbarMeses(){
 }
 function gravarLS(edicao){
   if(janelaVelha())return;
-  if(edicao)carimbarMeses();
+  if(edicao){carimbarMeses();if(typeof LIXO!=="undefined"&&LIXO)LIXO.anotar(lsConhecido,state);}
   const t=JSON.stringify(state);
   try{localStorage.setItem(KEY,t);}
   catch(e){ // memória cheia: o que é só "cache" da Lista/Busca sai primeiro — as finanças têm prioridade sobre eles
-    ["__compras_auto","__compras_log","__busca_osm","__log"].forEach(k=>{try{localStorage.removeItem(KEY+k);}catch(x){}});
-    localStorage.setItem(KEY,t);}
+    ["__compras_auto","__compras_log","__compras_lixo","__busca_osm","__log"].forEach(k=>{try{localStorage.removeItem(KEY+k);}catch(x){}});
+    try{localStorage.setItem(KEY,t);}
+    catch(e2){ // ainda não coube: os dados de hoje valem mais que as cópias (fica só a automática mais nova)
+      try{localStorage.removeItem(KEY_PRE);localStorage.removeItem(KEY+"__lixeira");const l=listarBackupsAuto();if(l.length)localStorage.setItem(KEY_BKP,JSON.stringify(l.slice(-1)));}catch(x){}
+      try{localStorage.setItem(KEY,t);}catch(e3){localStorage.removeItem(KEY_BKP);localStorage.setItem(KEY,t);}}}
   lsConhecido=t;registrar("salvo");}
 // Cada janela grava em KEY+"__app" a versão do código que está rodando. Se outra janela abriu uma
 // versão MAIS NOVA, esta (velha) para de gravar no aparelho e recarrega — era assim que uma janela
@@ -591,6 +595,7 @@ function mesclarEstados(a,b,base,opc){
   const limite=Date.now()-180*86400000; // esquece exclusões com mais de 6 meses
   r._apagados={};Object.entries(tomb).forEach(([k,t])=>{if(Math.abs(t)>limite)r._apagados[k]=t;});
   r._atualizadoEm=Math.max(+a._atualizadoEm||0,+b._atualizadoEm||0);
+  const adm=[a.adm,b.adm].filter(x=>x&&x.em).sort((x,y)=>y.em-x.em)[0];if(adm)r.adm=adm; // o PIN criado por último vale
   return r;
 }
 // renomear/mesclar conta mexe em muitos lugares; guardamos o histórico e reaplicamos depois de juntar
@@ -752,6 +757,148 @@ function chart(id,cfg){const el=document.getElementById(id);if(!el)return;
   const c=new Chart(el,cfg);charts.push(c);return c;}
 function killCharts(){charts.forEach(c=>c.destroy());charts=[];}
 
+// ============ ADMINISTRADOR × USUÁRIA, e a lixeira das Contas Casa ============
+// Serve para evitar ACIDENTE, não é segurança contra má-fé. Sem PIN criado, nada muda para ninguém.
+// Criado o PIN (state.adm, vai na sincronização), só o celular que o digitou uma vez é administrador;
+// os outros consultam tudo e lançam pelo +. O PIN nunca é guardado: só o resumo dele (SHA-256 com sal).
+var PAPEL=(function(){
+  const CH=()=>KEY+"__papel";
+  // o que a usuária muda sem PIN: só o que é VER (olho, mês e contas escolhidos, período da simulação)
+  const LIVRES=["olhoAberto","visSel","prevSel"],DA_VEZ=["simView","horizonte","sugAlvo"]; // DA_VEZ: dentro da simulação
+  const PULO=["_atualizadoEm","_ultimoEnvio","_aparelhos"].concat(LIVRES); // _aparelhos: o próprio envio registra o celular
+  const semVista=s=>{if(!s.simg)return s;const x=Object.assign({},s.simg);DA_VEZ.forEach(k=>delete x[k]);return Object.assign({},s,{simg:x});};
+  let liberado=0,msg="",foto="";
+  const copia=o=>JSON.parse(JSON.stringify(o));
+  // como ficou depois do último desenho: o que o próprio app completa ao desenhar não é edição de ninguém
+  const fotografar=()=>{try{foto=trancado()?JSON.stringify(state):"";}catch(e){foto="";}};
+  const registro=s=>{const a=s&&s.adm;return a&&!a.off&&a.hash?a:null;};
+  const meu=()=>{try{return localStorage.getItem(CH())||"";}catch(e){return"";}};
+  const guardaMeu=h=>{try{if(h)localStorage.setItem(CH(),h);else localStorage.removeItem(CH());}catch(e){}};
+  const ativo=()=>!!registro(state);
+  const trancado=()=>ativo()&&meu()!==registro(state).hash;
+  const avisar=()=>{try{avisoRapido("🔒 Só o administrador muda isto. Nada foi alterado.");}catch(e){}return false;};
+
+  // save() pergunta aqui: se a usuária mudou dados das contas, volta ao que estava gravado. true = não gravar.
+  function barrar(){
+    if(liberado||!lsConhecido)return false;
+    let base;try{base=migrarEstado(JSON.parse(lsConhecido));}catch(e){return false;}
+    if(base.adm&&!state.adm)state.adm=base.adm; // importar, restaurar um backup antigo ou apagar tudo não desliga a proteção
+    const r=registro(base);if(!r||meu()===r.hash)return false;
+    const atual=semVista(copia(state)),mudou=r=>{const ref=semVista(r);return[...new Set([...Object.keys(ref),...Object.keys(atual)])].some(k=>!PULO.includes(k)&&!iguais(atual[k],ref[k]));};
+    if(!mudou(copia(base))||(foto&&!mudou(JSON.parse(foto))))return false;
+    LIVRES.concat("_aparelhos").forEach(k=>{if(k in state)base[k]=state[k];});
+    if(state.simg&&base.simg)DA_VEZ.forEach(k=>{if(k in state.simg)base.simg[k]=state.simg[k];});
+    state=base;
+    avisar();setTimeout(()=>{try{render();}catch(e){}},0);return true;}
+  // o que a usuária pode fazer passa por aqui e é gravado na hora (senão um bloqueio logo depois levaria junto)
+  function livre(fn){liberado++;try{fn();salvarJa();}finally{liberado--;}}
+
+  async function resumo(pin,sal){const b=await crypto.subtle.digest("SHA-256",new TextEncoder().encode(sal+":"+pin));
+    return[...new Uint8Array(b)].map(x=>x.toString(16).padStart(2,"0")).join("");}
+  // o cartão aparece nas Contas e na Lista ao mesmo tempo: cada botão lê os campos do SEU cartão
+  function botao(acao,b){const c=b.closest("[data-papel]"),v=n=>{const e=c&&c.querySelector(`[data-pin="${n}"]`);return e?String(e.value||"").trim():"";};
+    return acao==="criar"?criar(v("a"),v("b")):acao==="entrar"?entrar(v("a")):desligar(v("d"));}
+  function redesenhar(){marcar();try{render();}catch(e){}try{if(typeof CP!=="undefined"&&CP.render)CP.render();}catch(e){}}
+  const diz=t=>{msg=t;redesenhar();return false;};
+  async function criar(pin,pin2){
+    if(trancado())return avisar();
+    if(!/^\d{4,8}$/.test(pin))return diz("O PIN precisa ter de 4 a 8 números.");
+    if(pin!==pin2)return diz("Os dois PINs estão diferentes.");
+    const sal=[...crypto.getRandomValues(new Uint8Array(12))].map(x=>x.toString(16).padStart(2,"0")).join(""),hash=await resumo(pin,sal);
+    guardaMeu(hash);livre(()=>{state.adm={sal,hash,em:Date.now()};save();});msg="";redesenhar();return true;}
+  async function entrar(pin){
+    const r=registro(state);if(!r)return false;
+    if(await resumo(pin,r.sal)!==r.hash)return diz("PIN incorreto.");
+    guardaMeu(r.hash);msg="";redesenhar();return true;}
+  function sair(){guardaMeu("");msg="";redesenhar();}
+  // vale também para quem esqueceu o PIN: não apaga nada, só tira a proteção
+  function desligar(palavra){
+    if(normTxt(palavra)!=="desligar")return diz("Para confirmar, escreva: desligar");
+    guardaMeu("");livre(()=>{state.adm={off:true,em:Date.now()};save();});msg="";redesenhar();return true;}
+
+  function cartao(){
+    const ent=(n,t)=>`<input data-pin="${n}" type="password" inputmode="numeric" autocomplete="off" maxlength="8" aria-label="${t}" placeholder="${t}" style="width:220px;max-width:100%;min-height:44px">`;
+    const apagar=`<p class="note">Desligar tira a proteção de todos os celulares (não apaga nada). Para confirmar, escreva <b>desligar</b>.</p><div class="row"><input data-pin="d" aria-label="escreva desligar" autocomplete="off" autocapitalize="off" style="width:150px;min-height:44px"><button class="btn danger" style="min-height:44px" onclick="PAPEL.botao('desligar',this)">Desligar a proteção</button></div>`;
+    const mais=(t,h)=>`<details style="margin-top:8px"><summary class="note" style="min-height:44px;display:flex;align-items:center">${t}</summary>${h}</details>`;
+    const acao=(f,t)=>`<button class="btn primary" style="min-height:44px" onclick="PAPEL.botao('${f}',this)">${t}</button>`;
+    let h;
+    if(!ativo())h=`<p class="note" style="margin-top:0">Hoje qualquer celular da conta pode mudar e apagar tudo. Crie um PIN <b>no seu celular</b>: ele vira o administrador. Os outros passam a só consultar e lançar pelo +, e na Lista a marcar, adicionar e ler a nota.</p>
+      <div class="row">${ent("a","PIN (4 a 8 números)")}${ent("b","repita o PIN")}${acao("criar","Este é o administrador")}</div>`;
+    else if(trancado())h=`<p class="note" style="margin-top:0">Este celular é de <b>consulta</b>: dá para ver tudo, lançar pelo + e usar a Lista. Mudar contas, vales e mercados, apagar listas e fazer backup ficam com o administrador.</p>
+      <div class="row">${ent("a","PIN do administrador")}${acao("entrar","Sou o administrador")}</div>${mais("Esqueci o PIN",apagar)}`;
+    else h=`<p class="note" style="margin-top:0">👑 Este celular é o <b>administrador</b>. Os outros só consultam e lançam pelo +.</p>
+      <div class="row"><button class="btn" style="min-height:44px" onclick="PAPEL.sair()">Usar este celular como consulta</button></div>
+      ${mais("Trocar o PIN ou desligar",`<div class="row">${ent("a","PIN novo")}${ent("b","repita o PIN")}${acao("criar","Trocar o PIN")}</div>${apagar}`)}`;
+    return `<div class="card" data-papel="1"><h3>🔒 Quem pode mudar o quê</h3>${h}${msg?`<p class="note" role="alert" style="color:#be123c">${esc(msg)}</p>`:""}</div>`;}
+  // a cada desenho: classe no body (esconde os botões do administrador) e o aviso no topo das contas
+  function marcar(){const t=trancado();try{document.body.classList.toggle("papel-usuaria",t);}catch(e){}
+    try{const al=document.getElementById("alerta");if(al){al.innerHTML=String(al.innerHTML||"").replace(/<div class="faixa-papel[\s\S]*?<\/div>/,"");
+      if(t&&typeof tab!=="undefined"&&tab!=="backup")al.innerHTML=`<div class="faixa-papel note" role="status" style="border:1px solid var(--border);border-radius:10px;padding:8px 10px;margin:0 0 10px">🔒 Consulta: só o administrador muda. O botão + continua valendo. <button class="btn" style="min-height:44px;margin-left:6px" onclick="go('backup')">Sou o administrador</button></div>`+al.innerHTML;}}catch(e){}}
+  return{ativo,trancado,admin:()=>!trancado(),avisar,barrar,fotografar,livre,botao,criar,entrar,sair,desligar,cartao,marcar};
+})();
+
+// Lixeira das Contas Casa: o que for apagado fica guardado só neste aparelho, por 90 dias, para poder voltar.
+var LIXO=(function(){
+  const CH=()=>KEY+"__lixeira",MAX=60,DIAS=90;
+  const chave=x=>x&&typeof x==="object"&&!Array.isArray(x)?(x.id!=null?x.id:x.ym!=null?x.ym:null):null;
+  const LISTAS=/^(meses|movs\/[^/]+|futuros|metasCurto|aportes|ferias|ferias\/[^/]+\/viagem\/(planos|gastos)|meses\/[^/]+\/itensFatura\/[^/]+)$/;
+  const NOMES=/^(parcelas|meses\/[^/]+\/contas)$/; // aqui o que some é uma chave (o nome da conta)
+  function ler(){try{const l=JSON.parse(localStorage.getItem(CH())||"[]");return Array.isArray(l)?l.filter(x=>x&&Array.isArray(x.seg)):[];}catch(e){return[];}}
+  const grava=l=>{try{localStorage.setItem(CH(),JSON.stringify(l));}catch(e){}};
+  function difs(a,b,seg,txt,out){
+    if(Array.isArray(a)){if(!Array.isArray(b)||!a.every(e=>chave(e)!=null))return;const mb=new Map(b.map(e=>[String(chave(e)),e]));
+      a.forEach(e=>{const k=String(chave(e));if(!mb.has(k)){if(LISTAS.test(txt))out.push({seg,txt,item:e});}else difs(e,mb.get(k),seg.concat({k}),txt+"/"+k,out);});return;}
+    if(!a||typeof a!=="object"||!b||typeof b!=="object")return;
+    Object.keys(a).forEach(k=>{if(k[0]==="_")return;const t=txt?txt+"/"+k:k;
+      if(k in b)difs(a[k],b[k],seg.concat(k),t,out);
+      else if(Array.isArray(a[k]))difs(a[k],[],seg.concat(k),t,out);
+      else if(NOMES.test(txt)&&!Object.keys(b).some(n=>!(n in a)&&iguais(b[n],a[k])))out.push({seg,txt,nome:k,item:a[k]});}); // renomear não é apagar
+  }
+  // um item que continua em outro lugar (conta renomeada leva junto os itens da fatura) não foi apagado
+  function idsDe(o,s){if(o&&typeof o==="object"){if(!Array.isArray(o)&&o.id!=null)s.add(String(o.id));for(const v of Object.values(o))idsDe(v,s);}return s;}
+  // chamada a cada gravação do usuário: compara o que estava salvo com o que vai ser salvo
+  function anotar(antes,depois){
+    if(!antes)return;
+    try{let out=[];difs(JSON.parse(antes),depois,[],"",out);
+      if(out.length){const ids=idsDe(depois,new Set());out=out.filter(x=>x.nome!==undefined||!(x.item&&x.item.id!=null&&ids.has(String(x.item.id))));}
+      // conta renomeada ou juntada com outra: o valor continua, na outra (recuperar contaria em dobro)
+      const viu=new Set((JSON.parse(antes)._renomes||[]).map(r=>r.id)),juntadas=new Set((depois._renomes||[]).filter(r=>!viu.has(r.id)).map(r=>r.de));
+      out=out.filter(x=>!(x.nome!==undefined&&juntadas.has(x.nome)));
+      if(!out.length||out.length>15)return; // troca em massa (importar, apagar tudo) já tem o "desfazer" da aba Backup
+      const agora=Date.now();grava(ler().concat(out.map(x=>Object.assign({em:agora},x))).filter(x=>agora-x.em<DIAS*864e5).slice(-MAX));}catch(e){}}
+  function rotulo(x){const t=x.txt,i=x.item||{},m=(t.match(/^(?:meses|movs)\/(\d{4}-\d\d)/)||[])[1],R=v=>fmt(+v||0),n=String(i.nome||i.desc||"");
+    if(t==="meses")return"Mês "+lbl(i.ym);
+    if(/\/contas$/.test(t))return`Conta “${x.nome}” (${R(i)}) de ${lbl(m)}`;
+    if(/^movs\//.test(t))return`${i.tipo==="renda"?"Recebimento":"Lançamento"} “${n}” ${R(i.valor)}`;
+    if(t==="parcelas")return`Parcelamento de “${x.nome}”`;
+    const tipo={futuros:"Compromisso",metasCurto:"Meta",aportes:"Aporte",ferias:"Férias"}[t]||(/planos$/.test(t)?"Plano de viagem":/gastos$/.test(t)?"Gasto da viagem":"Item da fatura");
+    return tipo+(n?` “${n}”`:"")+(+i.valor?" "+R(i.valor):"");}
+  function recuperar(k){
+    if(PAPEL.trancado())return PAPEL.avisar();
+    const l=ler(),x=l[k];if(!x)return false;
+    let no=state;
+    for(let j=0;j<x.seg.length&&no;j++){const s=x.seg[j];
+      if(typeof s!=="string")no=Array.isArray(no)?no.find(e=>String(chave(e))===s.k):null;
+      else{if(no[s]==null&&j===x.seg.length-1)no[s]=x.nome!==undefined?{}:[];no=no[s];}}
+    if(!no){alert("Não dá para recuperar: o mês ou o período em que isto estava não existe mais. Recupere-o primeiro.");return false;}
+    if(x.nome!==undefined){
+      if(x.nome in no){alert("Já existe uma conta com esse nome aí. Nada foi alterado.");return false;}
+      const r=(state._renomes||[]).find(r=>r.de===x.nome);
+      if(r){alert(`A conta “${x.nome}” foi renomeada para “${r.para}” depois. Recuperar contaria o valor em dobro. Nada foi alterado.`);return false;}
+      no[x.nome]=x.item;marcarRevivido("/"+x.txt+"/"+x.nome);
+    }else{
+      const id=String(chave(x.item));
+      if(x.txt==="meses"&&no.some(e=>String(chave(e))===id)){alert("Já existe o mês "+lbl(id)+". Apague o mês atual antes de recuperar o antigo. Nada foi alterado.");return false;}
+      if(!no.some(e=>String(chave(e))===id)){no.push(x.item);if(x.txt==="meses")no.sort((a,b)=>String(a.ym).localeCompare(String(b.ym)));}
+      marcarRevivido(id);
+    }
+    l.splice(k,1);grava(l);save();render();return true;}
+  function cartao(){const l=ler();
+    return `<div class="card" id="cardLixo"><h3>♻️ Apagados recentemente</h3>${l.length?`<p class="note" style="margin-top:0">Ficam guardados neste aparelho por até 90 dias.</p>`+
+      l.map((x,k)=>`<div class="flexbet" style="gap:8px;padding:6px 0;border-top:1px solid var(--border)"><span>${esc(rotulo(x))}<br><span class="note" style="margin:0">apagado em ${esc(new Date(x.em).toLocaleString("pt-BR",{dateStyle:"short",timeStyle:"short"}))}</span></span><button class="btn" style="min-height:44px" onclick="LIXO.recuperar(${k})">Recuperar</button></div>`).reverse().join("")
+      :`<p class="note" style="margin:0">Nada apagado por enquanto. O que for apagado neste aparelho daqui para a frente aparece aqui.</p>`}</div>`;}
+  return{anotar,ler,recuperar,cartao,rotulo};
+})();
 // ============ TABS ============
 const TABS=[["visao","Visão geral"],["sobras","Gerenciar sobra"],["pagto","Status do mês"],["folha","Folha (renda)"],["comparar","Comparar meses"],["contas","Contas e tendências"],["prev","Previsão"],["assessor","Assessor"],["sim","Simulação"],["agenda","Agenda"],["ferias","Férias"],["editar","Editar dados"],["extrato","Importar extrato"],["orcado","Orçado × Real"],["dividas","Dívidas"],["meta","Metas"],["categorias","Categorias"],["backup","Backup"]];
 let tab="visao";
@@ -857,7 +1004,7 @@ function vPrimeiroUso(){
   </div>`;
 }
 function render(){
-  killCharts();renderTabs();renderAlerta();
+  killCharts();renderTabs();renderAlerta();PAPEL.marcar();
   const v=document.getElementById("view");
   const esperando=typeof esperandoNuvem!=="undefined"&&esperandoNuvem;
   if(v&&v.style){v.style.pointerEvents=esperando?"none":"";v.style.opacity=esperando?".45":"";}
@@ -909,7 +1056,8 @@ function viagensNaData(data){const out=[];(state.ferias||[]).forEach(f=>((f.viag
 function todasViagens(){const out=[];(state.ferias||[]).forEach(f=>((f.viagem&&f.viagem.planos)||[]).forEach(p=>out.push({f,p})));return out;}
 function abrirLancamento(){
   const hoje=hojeISO(),naData=viagensNaData(hoje),todas=todasViagens();
-  const padrao=naData.length?"v:"+naData[0].f.id+":"+naData[0].p.id:"mes";
+  const viagem=naData.find(({f,p})=>{const a=planoAtivo(f);return a&&a.id===p.id;})||naData[0]; // o plano escolhido, se houver
+  const padrao=viagem?"v:"+viagem.f.id+":"+viagem.p.id:"mes";
   const op=[`<option value="mes" ${padrao==="mes"?"selected":""}>Gastos do mês (Gerenciar sobra)</option>`]
     .concat(todas.map(({f,p})=>{const v="v:"+f.id+":"+p.id;return `<option value="${v}" ${v===padrao?"selected":""}>Viagem: ${esc(p.nome||"viagem")}${p.destino?" — "+esc(p.destino):""}</option>`;}));
   document.getElementById("folhaLancConteudo").innerHTML=`<div class="flexbet"><h3 style="margin:0">Lançar</h3><button class="btn" onclick="fecharLancamento()">✕</button></div>
@@ -959,15 +1107,21 @@ function campoSinal(el){if(!el||!el.hasAttribute||!el.hasAttribute("data-neg")||
 function campoPreparar(el){ // ao desenhar: valor de máquina ("1550.3") -> "1.550,30"
   campoSinal(el);
   if(!el||el.getAttribute("data-fmt"))return;el.setAttribute("data-fmt","1");
-  const v=el.value;if(v===""||v==null)return;
-  if(/^-?\d+(\.\d+)?(e[+-]?\d+)?$/i.test(v))campoMostrar(el,Number(v));}
+  const v=el.value;if(v!==""&&v!=null&&/^-?\d+(\.\d+)?(e[+-]?\d+)?$/i.test(v))campoMostrar(el,Number(v));
+  el.setAttribute("data-bom",el.value==null?"":el.value);}
+// texto que não vira número ("abc"): antes o campo esvaziava e o programa gravava ZERO por cima do valor
+const numeroRuim=t=>{t=String(t==null?"":t).trim();return t!==""&&t!=="-"&&isNaN(numBR(t));};
+function campoRecusa(el){el.value=el.getAttribute("data-bom")||"";el.setAttribute("aria-invalid","true");avisoRapido("Não entendi esse número. Nada foi alterado.");}
 function campoMudou(el){ // ao digitar: entende o formato do Brasil
   el.setAttribute("data-fmt","1");const n=numBR(el.value);
+  if(el.removeAttribute)el.removeAttribute("aria-invalid");
   if(el.getAttribute("onchange")){el.value=isNaN(n)?"":String(n);   // o handler antigo lê +this.value
-    setTimeout(()=>{if(el.isConnected!==false)campoMostrar(el,n);},0);}
-  else campoMostrar(el,n);}
+    setTimeout(()=>{if(el.isConnected!==false){campoMostrar(el,n);el.setAttribute("data-bom",el.value);}},0);}
+  else{campoMostrar(el,n);el.setAttribute("data-bom",el.value);}}
 try{if(typeof document!=="undefined"&&document.addEventListener){
-  document.addEventListener("change",e=>{const t=e.target;if(t&&t.getAttribute&&t.getAttribute("data-num")!==null)campoMudou(t);},true);
+  document.addEventListener("change",e=>{const t=e.target;if(!(t&&t.getAttribute&&t.getAttribute("data-num")!==null))return;
+    if(numeroRuim(t.value)){e.stopPropagation();campoRecusa(t);return;} // o handler do campo nem roda
+    campoMudou(t);},true);
   document.addEventListener("focusin",e=>{const t=e.target;if(t&&t.getAttribute&&t.getAttribute("data-num")!==null)campoPreparar(t);},true);
   if(typeof MutationObserver==="function"&&document.documentElement)new MutationObserver(ms=>{for(const m of ms)for(const n of m.addedNodes){
     if(n.nodeType!==1)continue;if(n.matches&&n.matches("input[data-num]"))campoPreparar(n);
@@ -990,11 +1144,12 @@ function salvarLancamento(){
   const onde=document.getElementById("lqOnde").value;let cat=document.getElementById("lqCat").value;
   if(!nome||!valor){alert("Preencha descrição e valor.");return;}
   if(lqTipoAtual==="renda")cat="Renda extra";else if(cat==="auto")cat=classificaMov(nome)||"Outros";
-  aprenderCategoria(nome,cat);
-  if(onde.startsWith("v:")){const[,fid,pid]=onde.split(":");const f=feriasGet(fid);if(!f){alert("Viagem não encontrada.");return;}
-    f.viagem.planoAtivoId=pid;f.viagem.gastos.push({id:uid(),nome,valor:lqTipoAtual==="renda"?-valor:valor,cat,data,planoId:pid});}
-  else{const ym=data.slice(0,7);if(!state.movs[ym])state.movs[ym]=[];state.movs[ym].push({id:uid(),nome,valor,tipo:lqTipoAtual,cat,dia:+data.slice(8,10)});}
-  fecharLancamento();save();render();
+  let f=null,pid="";if(onde.startsWith("v:")){const[,fid,p]=onde.split(":");pid=p;f=feriasGet(fid);if(!f){alert("Viagem não encontrada.");return;}}
+  PAPEL.livre(()=>{aprenderCategoria(nome,cat); // o + vale para quem só consulta também
+    if(f){if(!PAPEL.trancado())f.viagem.planoAtivoId=pid;f.viagem.gastos.push({id:uid(),nome,valor:lqTipoAtual==="renda"?-valor:valor,cat,data,planoId:pid});}
+    else{const ym=data.slice(0,7);if(!state.movs[ym])state.movs[ym]=[];state.movs[ym].push({id:uid(),nome,valor,tipo:lqTipoAtual,cat,dia:+data.slice(8,10)});}
+    fecharLancamento();save();});
+  render();
   // check-in: quanto ficou depois do lançamento
   const p=previaLancamento(onde,data,lqTipoAtual,0);
   if(p&&!p.semMes)avisoRapido("✔ Lançado: "+esc(nome)+" "+(lqTipoAtual==="renda"?"+":"−")+fmt(valor)+"<br>"+(p.viagem?"🏖️ Resta no envelope da viagem: <b>"+fmt(p.agora)+"</b>":"💰 Sobra em conta agora: <b class='"+(p.agora>=0?"teal":"rose")+"'>"+fmt(p.agora)+"</b>"));
@@ -4167,6 +4322,7 @@ function jaCaiuNao(fid,key){const f=feriasGet(fid);if(!f)return;if(!f.recebiment
   const r=f.recebimentos[key]||{};f.recebimentos[key]={...r,status:"aguardando",adiadoAte:addDiasISO(hojeISO(),1)};save();render();}
 function jaCaiuFechar(fid,key){const f=feriasGet(fid);if(!f||!f.recebimentos||!f.recebimentos[key])return;f.recebimentos[key].status="fechado";save();render();}
 function blocoJaCaiu(f){
+  if(PAPEL.trancado())return""; // confirmar recebimento muda a renda: é do administrador
   const hoje=hojeISO(),pend=jaCaiuPendentes(f,hoje);if(!pend.length)return"";
   const br=d=>d.split("-").reverse().slice(0,2).join("/"),R=f.recebimentos||{};
   return `<div style="margin-top:8px;padding:8px 10px;border:1px dashed var(--teal);border-radius:10px">
@@ -4612,7 +4768,7 @@ const FB_DOC="casas/principal";
 // Versão do app/formato. Vai no documento da nuvem e as REGRAS do Firestore exigem v >= esta versão
 // para gravar: apps antigos (ainda abertos em algum aparelho) não conseguem mais sobrescrever os
 // dados. Se a nuvem tiver uma versão MAIOR que a deste app, ele para de gravar e pede para recarregar.
-const APP_VERSAO_TXT="2026.12.28-7";
+const APP_VERSAO_TXT="2026.12.28-8";
 // número inteiro da versão, tirado do texto: "2026.10.02-9" → 2026100209 (sobe a cada publicação)
 const APP_VERSAO=(t=>{const m=t.match(/^(\d{4})\.(\d{2})\.(\d{2})-(\d+)$/);return m?+(m[1]+m[2]+m[3]+m[4].padStart(2,"0")):0;})(APP_VERSAO_TXT);
 marcarVersaoLocal();
@@ -4911,8 +5067,8 @@ if(typeof window!=="undefined"&&window.addEventListener){
 
 // ============ BACKUP ============
 function vBackup(){
-  return cardConta()+`
-  <div class="card"><h3>Backup em arquivo</h3>
+  return cardConta()+PAPEL.cartao()+(PAPEL.admin()?LIXO.cartao():"")+`
+  <div class="card" data-so-admin="1"><h3>Backup em arquivo</h3>
   <p class="note">Uma cópia de tudo num arquivo <b>.json</b>, para guardar numa pasta ou levar para outro aparelho. Com a conta conectada (card acima) a cópia na nuvem já é automática — mesmo assim, vale exportar de vez em quando (ex.: ao fechar o mês).</p>
   <div class="row" style="margin-top:10px">
     <button class="btn primary" onclick="exportar()">⬇ Exportar backup (.json)</button>
@@ -4921,9 +5077,9 @@ function vBackup(){
     <button class="btn danger" onclick="resetar()">Apagar tudo e recomeçar vazio</button>
   </div></div>
   ${(()=>{const x=lerAntes();if(!x)return"";
-    return `<div class="card"><h3>↩ Desfazer a última importação</h3><p class="note">Antes de "${esc(x.motivo)}" (${esc(new Date(x.em).toLocaleString("pt-BR"))}) o app guardou uma cópia. Serve mesmo no mesmo dia.</p><button class="btn" onclick="desfazerImportacao()">↩ Voltar ao estado de antes</button></div>`;})()}
+    return `<div class="card" data-so-admin="1"><h3>↩ Desfazer a última importação</h3><p class="note">Antes de "${esc(x.motivo)}" (${esc(new Date(x.em).toLocaleString("pt-BR"))}) o app guardou uma cópia. Serve mesmo no mesmo dia.</p><button class="btn" onclick="desfazerImportacao()">↩ Voltar ao estado de antes</button></div>`;})()}
   ${(()=>{const lista=listarBackupsAuto();if(!lista.length)return"";
-    return `<div class="card"><h3>🕑 Backups automáticos (neste navegador)</h3>
+    return `<div class="card" data-so-admin="1"><h3>🕑 Backups automáticos (neste navegador)</h3>
     <p class="note">A cada alteração salva, o painel guarda uma cópia do dia. Mantém os últimos 5 dias — útil se algo der errado ou um arquivo importado substituir dados por engano.</p>
     <table><tr><th>Dia</th><th></th></tr>
     ${lista.slice().reverse().map(x=>`<tr><td>${x.dia}</td><td><button class="btn" style="padding:2px 10px" onclick="restaurarBackupAuto('${x.dia}')">restaurar</button></td></tr>`).join("")}
@@ -4939,7 +5095,8 @@ function vBackup(){
 // O backup leva a categoria e o tipo efetivos de cada conta e as categorias de gasto usadas,
 // para que ele abra igual numa versão do app com categorias-padrão diferentes (ex.: a do iPhone).
 function estadoParaExportar(){
-  const o=JSON.parse(JSON.stringify(state));o.catConta=o.catConta||{};o.tipos=o.tipos||{};o.catsUser=o.catsUser||[];o.catsUserCores=o.catsUserCores||{};o.catContaCores=o.catContaCores||{};
+  const o=JSON.parse(JSON.stringify(state));delete o.adm; // o PIN é deste app, não vai no arquivo
+  o.catConta=o.catConta||{};o.tipos=o.tipos||{};o.catsUser=o.catsUser||[];o.catsUserCores=o.catsUserCores||{};o.catContaCores=o.catContaCores||{};
   allContas().forEach(n=>{if(!o.catConta[n])o.catConta[n]=catOf(n);if(!(n in o.tipos))o.tipos[n]=tipoOf(n)==="Fixo"?1:0;});
   catList().forEach(c=>{if(!o.catContaCores[c])o.catContaCores[c]=catColor(c);});
   const usadas=new Set();Object.values(o.movs||{}).forEach(a=>(a||[]).forEach(x=>x.cat&&usadas.add(x.cat)));
@@ -4960,6 +5117,8 @@ function arquivoDasFinancas(j){
   const ruim=j.meses.findIndex(m=>!m||typeof m!=="object"||Array.isArray(m)||!/^\d{4}-(0[1-9]|1[0-2])$/.test(String(m.ym||""))||(m.contas!=null&&(typeof m.contas!=="object"||Array.isArray(m.contas))));
   if(ruim>=0){alert("Este arquivo tem um mês com defeito (posição "+(ruim+1)+"): sem data AAAA-MM ou com as contas fora do formato. Por segurança nada foi importado.");return false;}
   return true;}
+// um arquivo estragado pode passar na aba aberta e derrubar outra: desenha todas antes de aceitar
+function desenhaTudo(){const volta=tab;try{for(const[id]of TABS){tab=id;render();}}finally{tab=volta;}render();}
 function importar(inp){
   const f=inp.files[0];if(!f)return;
   const r=new FileReader();
@@ -4970,7 +5129,7 @@ function importar(inp){
     guardarAntes("importar substituindo"); // dá para desfazer na aba Backup (inclusive no mesmo dia)
     backupRotativo();
     const anterior=state;
-    try{state=migrarEstado(bruto);avisoCorrompido=null;render(); // desenha ANTES de gravar: se o arquivo derrubar a tela, volta ao que estava e nada é salvo
+    try{state=migrarEstado(bruto);avisoCorrompido=null;desenhaTudo(); // desenha TODAS as abas antes de gravar: se o arquivo derrubar alguma, volta ao que estava
       save();alert("Backup importado!");}
     catch(e){state=anterior;try{render();}catch(x){}alert("O arquivo não pôde ser usado ("+e.message+"). Nada foi alterado.");}}catch(e){alert("Arquivo inválido: "+e.message);}};
   r.readAsText(f);
@@ -4984,7 +5143,7 @@ function importarJuntar(inp){
     const antes={meses:state.meses.length,movs:Object.values(state.movs||{}).reduce((s,a)=>s+(a||[]).length,0)};
     guardarAntes("importar e juntar");backupRotativo();
     const anterior=JSON.parse(JSON.stringify(state));
-    try{state=mesclarEstados(state,outro);reaplicarRenomes();state=migrarEstado(state);render(); // desenha antes de gravar; se derrubar a tela, volta ao que estava
+    try{state=mesclarEstados(state,outro);reaplicarRenomes();state=migrarEstado(state);desenhaTudo(); // todas as abas antes de gravar; se alguma cair, volta ao que estava
       }catch(e){state=anterior;try{render();}catch(x){}alert("O arquivo não pôde ser juntado ("+e.message+"). Nada foi alterado.");return;}
     const depois={meses:state.meses.length,movs:Object.values(state.movs||{}).reduce((s,a)=>s+(a||[]).length,0)};
     save();
@@ -5209,7 +5368,7 @@ HUB.olho=function(){try{toggleOlho();}catch(e){}HUB.mostrar(true,true);};
 const CP={};
 try{(function(CP){
 "use strict";
-const CHAVE=KEY+"__compras", CHAVE_EU=KEY+"__compras_eu", CHAVE_AUTO=KEY+"__compras_auto";
+const CHAVE=KEY+"__compras", CHAVE_EU=KEY+"__compras_eu", CHAVE_AUTO=KEY+"__compras_auto", CHAVE_LIXO=KEY+"__compras_lixo";
 const COLECOES=["listas","itens","produtos","mercados","compras","config"];
 // ids: 1 a 48 caracteres seguros; NUNCA __proto__/constructor/prototype (um id assim, vindo de um backup ou da nuvem,
 // chegava a escrever em Object.prototype e a fundir os meses das finanças)
@@ -5379,14 +5538,16 @@ CP.dados=function(){if(!D){let cru=null;try{cru=localStorage.getItem(CHAVE);}cat
     let j=null;try{j=cru?JSON.parse(cru):null;}catch(e){}D=normalizar(j);if(cru)copiaAoAbrir(cru);
     // ao abrir: a configuração antiga (um registro só) vira registros pequenos; e o nome deste aparelho é renovado (no máx. 1 vez a cada 6 h)
     try{const m=migrarConfig(),a=CP.registrarAparelho();if(m||a)gravarLS();}catch(e){}}return D;};
-CP.substituir=function(novo){const ls=lerLS();D=ls?mesclar(normalizar(novo),ls):normalizar(novo);try{migrarConfig();}catch(e){}gravarLS();};
+CP.substituir=function(novo){const antes=D,ls=lerLS();D=ls?mesclar(normalizar(novo),ls):normalizar(novo);try{migrarConfig();}catch(e){}
+  if(antes)Object.keys(NO_LIXO).forEach(c=>{for(const[id,r]of Object.entries(antes[c]||{}))if(r&&!r._del&&D[c][id]&&D[c][id]._del)paraOLixo(c,r);}); // apagado em outro aparelho
+  gravarLS();};
 // Gravar no aparelho. O localStorage é UM SÓ para as finanças e para as compras (~5 milhões de caracteres): se encher, as compras
 // não podem tirar o espaço das finanças. Se a gravação falhar, o app libera sozinho o que é dispensável (cópias automáticas,
 // registro de eventos, cache de mapas) e tenta de novo; se ainda assim não couber, avisa na tela (CP.erroGravar) em vez de falhar em silêncio.
 // o navegador conta por BYTES (acento e emoji ocupam mais que 1): conta caracteres fora do ASCII a mais, para o medidor não ficar otimista
 const bytesDe=t=>{t=String(t||"");let n=t.length;for(let i=0;i<t.length;i++)if(t.charCodeAt(i)>127)n+=2;return n;};
 CP.bytesDe=bytesDe;
-function liberarEspaco(){const apagou=[];[[CHAVE_AUTO,"cópias automáticas da Lista"],[KEY+"__compras_log","registro de eventos da Lista"],[KEY+"__busca_osm","mapas guardados da Busca"]].forEach(([k,nome])=>{try{if(localStorage.getItem(k)!=null){localStorage.removeItem(k);apagou.push(nome);}}catch(e){}});return apagou;}
+function liberarEspaco(){const apagou=[];[[CHAVE_AUTO,"cópias automáticas da Lista"],[CHAVE_LIXO,"apagados recentemente da Lista"],[KEY+"__compras_log","registro de eventos da Lista"],[KEY+"__busca_osm","mapas guardados da Busca"]].forEach(([k,nome])=>{try{if(localStorage.getItem(k)!=null){localStorage.removeItem(k);apagou.push(nome);}}catch(e){}});return apagou;}
 // RESERVA: as finanças moram no mesmo armazenamento. A Lista nunca ocupa o último pedaço (5%) — esse espaço é das finanças.
 const RESERVA=0.05;
 const cabeNaReserva=(novo,velho)=>{const t=CP.tamanho();return t.total-velho+novo<=t.limite*(1-RESERVA);};
@@ -5425,7 +5586,26 @@ CP.vivos=col=>Object.values(CP.dados()[col]).filter(r=>r&&!r._del);
 CP.salvarReg=function(col,r){if(!r.id)r.id=novoId();carimbar(r);CP.dados()[col][r.id]=r;return r;};
 // (a compra apagada guarda a data: o marcador fica no MESMO documento do ano dela na nuvem)
 const marcadorDe=r=>{const m={id:r.id,_del:true,_em:r._em};if(r.data)m.data=r.data;return m;};
-CP.apagar=function(col,id){const d=CP.dados();if(typeof id!=="string"||!TEM(d[col],id))return;const r=d[col][id];if(!r)return;d[col][id]=carimbar(marcadorDe(Object.assign({},r,{id})));};
+CP.apagar=function(col,id){const d=CP.dados();if(typeof id!=="string"||!TEM(d[col],id))return;const r=d[col][id];if(!r)return;paraOLixo(col,r);d[col][id]=carimbar(marcadorDe(Object.assign({},r,{id})));};
+
+// ---------- apagados recentemente: cópia guardada neste aparelho (o marcador de exclusão não leva o conteúdo) ----------
+const NO_LIXO={listas:1,itens:1,compras:1};
+CP.lixo=function(){try{const l=JSON.parse(localStorage.getItem(CHAVE_LIXO)||"[]");return Array.isArray(l)?l.filter(x=>x&&NO_LIXO[x.col]&&x.rec&&typeof x.rec.id==="string"&&Date.now()-x.em<90*864e5):[];}catch(e){return[];}};
+// sem espaço sai o mais antigo, sempre a lista inteira com os itens (nunca pela metade); o mais novo fica
+const LIXO_MAX=300000;
+function aparar(l){const grupo=x=>x.col==="itens"?x.rec.listaId:x.rec.id,tam=new Map(),ult=new Map();
+  l.forEach(x=>{const g=grupo(x);tam.set(g,(tam.get(g)||0)+JSON.stringify(x).length);ult.set(g,Math.max(ult.get(g)||0,x.em));});
+  let soma=0;const fica=new Set();[...tam.keys()].sort((a,b)=>ult.get(b)-ult.get(a)).some(g=>{if(fica.size&&soma+tam.get(g)>LIXO_MAX)return true;soma+=tam.get(g);fica.add(g);return false;});
+  return l.filter(x=>fica.has(grupo(x)));}
+const gravaLixo=l=>{try{localStorage.setItem(CHAVE_LIXO,JSON.stringify(aparar(l)));}catch(e){}};
+function paraOLixo(col,r){if(!NO_LIXO[col]||!r||r._del||CP.semLixo)return;gravaLixo(CP.lixo().concat([{em:Date.now(),col,rec:JSON.parse(JSON.stringify(r))}]));}
+// recuperar uma lista traz os itens apagados junto; recuperar um item traz a lista dele, se ela também foi apagada
+CP.recuperar=function(k){const l=CP.lixo(),x=l[k];if(!x)return 0;const fora=new Set();let n=0;
+  const volta=j=>{const y=l[j],d=CP.dados(),a=d[y.col][y.rec.id];fora.add(j);if(a&&!a._del)return;const r=JSON.parse(JSON.stringify(y.rec));delete r._del;if(a)r._em=a._em;CP.salvarReg(y.col,r);n++;};
+  if(x.col==="listas"){volta(k);l.forEach((y,j)=>{if(y.col==="itens"&&y.rec.listaId===x.rec.id&&Math.abs(y.em-x.em)<60000)volta(j);});}
+  else{if(x.col==="itens"){const li=CP.dados().listas[x.rec.listaId],j=l.findIndex(y=>y.col==="listas"&&y.rec.id===x.rec.listaId);if(li&&li._del&&j>=0)volta(j);}
+    volta(k);if(x.col==="compras")CP.precisaAnos=true;}
+  gravaLixo(l.filter((_,j)=>!fora.has(j)));CP.gravar();return n;};
 // (na prática os marcadores de exclusão NÃO saem: só a limpeza da memória roda; são pequenos e garantem que o apagado não volte)
 CP.limparMarcadores=function(){const d=CP.dados(),lim=Date.now()-180*86400000;
   COLECOES.forEach(c=>{for(const[k,r]of Object.entries(d[c]))if(r._del&&(+r._em||0)<lim)delete d[c][k];});};
@@ -5993,7 +6173,7 @@ CP.previaArquivar=function(diasMin){const p=planoArquivo(+diasMin||60);return{li
 // arquiva as listas fechadas há MAIS de diasMin dias. "liberado" = espaço que sai já (estimado); "liberadoDepois" = o que ainda ocupam os marcadores
 // de apagado (ficam guardados: são pequenos e impedem que o apagado volte)
 CP.arquivarListas=function(diasMin){const p=planoArquivo(+diasMin||60);
-  p.plano.forEach(x=>{x.itens.forEach(i=>CP.apagar("itens",i.id));x.lista.arquivada=hoje();CP.salvarReg("listas",x.lista);});
+  p.plano.forEach(x=>{x.itens.forEach(i=>{CP.semLixo=true;try{CP.apagar("itens",i.id);}finally{CP.semLixo=false;}});x.lista.arquivada=hoje();CP.salvarReg("listas",x.lista);});
   if(p.listas)CP.gravar();
   return{listas:p.listas,itens:p.itens,liberado:p.liberado,liberadoDepois:p.liberadoDepois};};
 
@@ -7299,15 +7479,23 @@ function blocoMemoria(){const t=CP.tamanho(),pct=Math.min(100,Math.round(t.total
 const DIAS_ARQ=60;
 function blocoArquivar(){let p={listas:0,itens:0,liberado:0};try{p=CP.previaArquivar(DIAS_ARQ);}catch(e){}
   const kb=v=>CP.fmtNum(v/1000,1)+" KB";
-  return `<div class="card"><h3>🗄 Arquivar listas antigas</h3><p class="note" style="margin-top:0">Listas já fechadas guardam os itens para sempre e isso pesa na memória e na sincronização. Arquivar apaga <b>só os itens</b> das listas fechadas há mais de ${DIAS_ARQ} dias; a lista, as compras e o histórico de preços continuam iguais.</p>
+  return `<div class="card" data-so-admin="1"><h3>🗄 Arquivar listas antigas</h3><p class="note" style="margin-top:0">Listas já fechadas guardam os itens para sempre e isso pesa na memória e na sincronização. Arquivar apaga <b>só os itens</b> das listas fechadas há mais de ${DIAS_ARQ} dias; a lista, as compras e o histórico de preços continuam iguais.</p>
     ${p.itens?`<p class="note">Agora: <b>${CP.fmtNum(p.listas,0)}</b> lista(s) com <b>${CP.fmtNum(p.itens,0)}</b> iten(s) — libera cerca de <b>${kb(p.liberado)}</b>.</p><button class="btn" onclick="CP.arquivarListasTela()">Arquivar listas antigas (mais de ${DIAS_ARQ} dias)</button>`:`<p class="note">Nenhuma lista fechada há mais de ${DIAS_ARQ} dias com itens: nada para arquivar.</p>`}</div>`;}
 CP.arquivarListasTela=function(){const p=CP.previaArquivar(DIAS_ARQ);if(!p.itens){CP.render();return;}
   if(!confirm(`Arquivar ${CP.fmtNum(p.listas,0)} lista(s) fechada(s) há mais de ${DIAS_ARQ} dias?\n\nOs ${CP.fmtNum(p.itens,0)} itens delas serão apagados${CP.syncAtivo()?" aqui e nos outros aparelhos da família":""}. A lista, as compras e o histórico de preços continuam como estão. Libera cerca de ${CP.fmtNum(p.liberado/1000,1)} KB.`))return;
   try{const r=CP.arquivarListas(DIAS_ARQ);alert(`✔ Arquivado: ${CP.fmtNum(r.listas,0)} lista(s), ${CP.fmtNum(r.itens,0)} iten(s). Espaço liberado: cerca de ${CP.fmtNum(r.liberado/1000,1)} KB.`);}catch(e){alert(e.message);}CP.render();};
+// ---------- ♻️ apagados recentemente ----------
+function blocoLixo(){const l=CP.lixo();
+  const deLista=x=>x.col==="itens"&&l.some(y=>y.col==="listas"&&y.rec.id===x.rec.listaId&&Math.abs(x.em-y.em)<60000); // volta junto com a lista
+  const rot=x=>{if(x.col==="listas"){const n=l.filter(y=>y.col==="itens"&&y.rec.listaId===x.rec.id&&Math.abs(y.em-x.em)<60000).length;return`Lista “${x.rec.nome||"sem nome"}”${n?` (${CP.fmtNum(n,0)} ${n===1?"item":"itens"})`:""}`;}
+    if(x.col==="itens")return`Item “${x.rec.nome||"?"}”`;let t=0;try{t=CP.totalCompra(x.rec);}catch(e){}return`Compra de ${dataBR(x.rec.data)}${t?" · "+F(t):""}`;};
+  const linhas=l.map((x,k)=>deLista(x)?"":`<div class="flexbet cp-lin" style="gap:8px"><span>${esc(rot(x))}<div class="note" style="margin:0">apagado em ${esc(new Date(x.em).toLocaleString("pt-BR",{dateStyle:"short",timeStyle:"short"}))}</div></span><button class="btn" style="min-height:44px" onclick="CP.recuperarTela(${k})">Recuperar</button></div>`).reverse().join("");
+  return`<div class="card" id="cpLixo"><h3>♻️ Apagados recentemente</h3>${linhas?`<p class="note" style="margin-top:0">Listas, itens e compras apagados ficam guardados neste aparelho por até 90 dias.</p>${linhas}`:`<p class="note" style="margin:0">Nada apagado por enquanto. O que for apagado daqui para a frente aparece aqui.</p>`}</div>`;}
+CP.recuperarTela=function(k){if(PAPEL.trancado())return PAPEL.avisar();const n=CP.recuperar(k);CP.render();if(!n)alert("Isso já estava de volta.");};
 // ---------- 🚗 veículo e combustível ----------
 function blocoVeiculo(){const c=CP.config(),u=CP.custoKmUsado(),pl=CP.precoLitroUsado(),abs=CP.abastecimentos(),meses=CP.combustivelPorMes();
   const L=v=>CP.fmtNum(v,2)+" L";
-  return`<div class="card" id="cpVeiculo"><h3>🚗 Veículo e gasolina</h3>
+  return`<div class="card" id="cpVeiculo" data-so-admin="1"><h3>🚗 Veículo e gasolina</h3>
     <p class="note" style="margin-top:0">Informe quantos km o carro faz por litro. O app calcula o custo de cada km (preço do litro ÷ consumo) e usa isso no deslocamento até o mercado. O preço do litro vem do último abastecimento que aparece nas suas notas (gasolina, etanol, diesel); se quiser, digite o seu.</p>
     <div class="row"><label class="note" style="margin:0">Consumo (km por litro) <input type="text" inputmode="decimal" data-cpnum="1" id="cpKmL" value="${c.kmPorLitro>0?esc(CP.fmtNum(c.kmPorLitro,1)):""}" placeholder="ex.: 11,5" onchange="CP.salvarConfig({kmPorLitro:Math.min(Math.max(CP.numBR(this.value)||0,0),100)});CP.render()"></label>
       <label class="note" style="margin:0">Preço do litro à mão (R$) <input type="text" inputmode="decimal" data-cpnum="2" id="cpPrecoL" value="${c.precoLitro>0?esc(CP.fmtNum(c.precoLitro,2)):""}" placeholder="${pl.origem==="nota"?esc(CP.fmtNum(pl.valor,2))+" (da nota)":"opcional"}" onchange="CP.salvarConfig({precoLitro:Math.min(Math.max(CP.numBR(this.value)||0,0),50)});CP.render()"></label></div>
@@ -7332,21 +7520,21 @@ function blocoUso(){let u;try{u=CP.usoResumo();}catch(e){return"";}
     <div class="row"><a class="bp-link" href="https://dash.cloudflare.com/" target="_blank" rel="noopener noreferrer">Cloudflare → Workers → Metrics</a><a class="bp-link" href="https://console.firebase.google.com/project/${esc(FB.projectId)}/usage" target="_blank" rel="noopener noreferrer">Firebase → Usage</a></div></div>`;}
 CP.blocoUso=blocoUso;
 function telaAjustes(){const c=CP.config(),eu=CP.eu(),log=CP.log().slice().reverse().slice(0,15),bk=CP.backups().slice().reverse();
-  return blocoAparelhos()+blocoMemoria()+blocoUso()+`<div class="card"><h3>Você neste aparelho</h3><div class="row"><input id="cpEu" value="${esc(eu.nome)}" placeholder="seu nome (aparece em “pegou”)"><button class="btn primary" onclick="CP.definirEu(document.getElementById('cpEu').value);CP.render()">Salvar</button></div>
+  return PAPEL.cartao()+(PAPEL.admin()?blocoLixo():"")+blocoAparelhos()+blocoMemoria()+blocoUso()+`<div class="card"><h3>Você neste aparelho</h3><div class="row"><input id="cpEu" value="${esc(eu.nome)}" placeholder="seu nome (aparece em “pegou”)"><button class="btn primary" onclick="CP.definirEu(document.getElementById('cpEu').value);CP.render()">Salvar</button></div>
     <p class="note">Fica só neste aparelho; os outros veem esse nome quando você marca um item.</p></div>
-  <div class="card"><h3>💳 Cartões de vale (VR/VA)</h3><p class="note" style="margin-top:0">O valor cai todo mês no dia indicado (ex.: dia 30) e vale até o dia anterior do mês seguinte (30 → 29). O "VR de dezembro" é o que cai em 30/11. O valor original pode vir das Contas Casa (Editar dados) ou ser digitado.</p>
+  <div class="card" data-so-admin="1"><h3>💳 Cartões de vale (VR/VA)</h3><p class="note" style="margin-top:0">O valor cai todo mês no dia indicado (ex.: dia 30) e vale até o dia anterior do mês seguinte (30 → 29). O "VR de dezembro" é o que cai em 30/11. O valor original pode vir das Contas Casa (Editar dados) ou ser digitado.</p>
     ${CP.cartoesVR().map((c,k)=>`<div class="cp-linha"><div class="flexbet"><span><b>${esc(c.nome)}</b> <span class="note" style="margin:0">cai dia ${esc(c.diaCredito)}${c.valorOriginal!=null?" · "+F(c.valorOriginal)+"/mês":""}</span></span>
       <span class="row"><button class="btn cp-mini" onclick="CP.editarCartao('${A(c.id)}')">✏️</button>${k>0?`<button class="btn cp-mini danger" aria-label="remover cartão ${esc(c.nome)}" onclick="CP.removerCartao('${A(c.id)}')">🗑</button>`:""}</span></div>
       <label class="note" style="margin:0"><input type="checkbox" ${c.deFinancas?"checked":""} onchange="CP.financasCartao('${A(c.id)}',this.checked)"> usar o valor do VA das Contas Casa como original</label></div>`).join("")}
     <div class="row" style="margin-top:8px"><button class="btn" onclick="CP.novoCartao()">+ cartão (ex.: VR da mãe)</button></div></div>
-  <div class="card"><h3>Padrões</h3><div class="row">
+  <div class="card" data-so-admin="1"><h3>Padrões</h3><div class="row">
     <label class="note" style="margin:0">Pagamento mais comum <select onchange="CP.salvarConfig({pagPadrao:this.value})">${Object.entries(PAG).map(([k,n])=>`<option value="${k}" ${k===c.pagPadrao?"selected":""}>${n}</option>`).join("")}</select></label>
     <label class="note" style="margin:0">Custo por km rodado (R$) <input type="text" inputmode="decimal" data-cpnum="2" value="${esc(CP.fmtNum(c.custoKm,2))}" onchange="CP.salvarConfig({custoKm:CP.numBR(this.value)||0})"></label>
     <label class="note" style="margin:0;display:flex;align-items:center;gap:8px;min-height:44px"><input type="checkbox" id="cpBuscarAuto" ${c.buscarAuto!==false?"checked":""} onchange="CP.salvarConfig({buscarAuto:this.checked});if(this.checked)try{BP.autoPreco(CP.ui.lista)}catch(e){}"> buscar preços automaticamente ao adicionar itens na lista</label>
     <label class="note" style="margin:0">Raio da busca (km) <input type="text" inputmode="numeric" data-cpnum="0" value="${esc(CP.fmtNum(c.raioKm,0))}" onchange="CP.salvarConfig({raioKm:Math.min(Math.max(CP.numBR(this.value)||8,1),40)})"></label></div>
     <p class="note">O custo por km entra na Busca de produto: ir mais longe só compensa se a economia pagar o deslocamento (ida e volta). ${CP.custoKmUsado().origem==="veiculo"?"<b>Agora o app usa o custo do veículo (abaixo), não este valor.</b>":"Se você informar o consumo do veículo abaixo, o app calcula o custo por km sozinho."}</p></div>
   ${blocoVeiculo()}
-  <div class="card"><h3>Intermediário (opcional, grátis)</h3>
+  <div class="card" data-so-admin="1"><h3>Intermediário (opcional, grátis)</h3>
     <p class="note" style="margin-top:0">Para o app ler os itens da nota da Sefaz e os preços nos sites dos mercados, precisa de um intermediário seu no Cloudflare (plano grátis, sem cartão). Ele só repassa endereços da lista permitida (Sefaz-SP e sites dos mercados) e só para este app. Passo a passo: <code>publicar/worker/LEIA-ME.md</code>.</p>
     <div class="row"><input id="cpWorker" value="${esc(c.worker)}" placeholder="https://seu-intermediario.workers.dev" style="flex:1;min-width:220px"><button class="btn primary" onclick="CP.salvarWorker()">Salvar</button><button class="btn" onclick="CP.testarWorker()">Testar</button></div></div>
   <div class="card"><h3>Sincronização</h3><p class="note" style="margin-top:0">${CP.syncAtivo()?"Mesma conta e mesma senha da família das Contas Casa; dados das compras criptografados em documentos próprios (as finanças não são tocadas). "+esc(CP.textoSync()):"Para compartilhar a lista com a família, entre na conta em Contas Casa → Mais → Backup. Até lá, tudo fica só neste aparelho."}</p>
@@ -7354,7 +7542,7 @@ function telaAjustes(){const c=CP.config(),eu=CP.eu(),log=CP.log().slice().rever
     ${CP.syncAtivo()?`<button class="btn" onclick="CP.sincronizar().then(CP.render)">Sincronizar agora</button>`:""}
     ${log.length?`<details style="margin-top:8px"><summary class="note">🔎 últimos eventos</summary><div class="note">${log.map(x=>new Date(x.t).toLocaleString("pt-BR")+" · "+esc(x.ev)).join("<br>")}</div></details>`:""}</div>
   ${blocoArquivar()}
-  <div class="card"><h3>Backup das compras</h3><div class="row"><button class="btn" onclick="CP.baixarBackup()">⬇️ Exportar (.json)</button>
+  <div class="card" data-so-admin="1"><h3>Backup das compras</h3><div class="row"><button class="btn" onclick="CP.baixarBackup()">⬇️ Exportar (.json)</button>
     <label class="btn">⬆️ Importar (juntar)<input type="file" accept=".json,application/json" style="display:none" onchange="CP.subirBackup(this,false)"></label>
     <label class="btn danger">Importar substituindo<input type="file" accept=".json,application/json" style="display:none" onchange="CP.subirBackup(this,true)"></label></div>
     ${bk.length?`<p class="note">Cópia automática deste aparelho (a de hoje, feita ao abrir): ${bk.map(b=>`<a href="#" onclick="CP.restaurarAuto('${A(b.dia)}');return false">${dataBR(b.dia)}</a>`).join(" · ")}</p>`:""}
@@ -8348,7 +8536,7 @@ BP.desenhar=function(el){const cfg=CP.config();try{BP.catalogoAgendar();}catch(e
      ${st.modo==="lista"&&st.cesta?telaCesta()+fontesHtml(st.cesta.fontes):""}
      <details class="bp-mais" id="bpMais" ${st.mais?"open":""} ontoggle="BP.st.mais=this.open"><summary>Mais opções (mercados, catálogo da cidade, folhetos)</summary>
      <div class="card"><div id="bpMapaBox">${osmHtml()}</div></div>
-     <div class="card"><div class="flexbet"><h3 style="margin:0">🏪 Mercados da família</h3><button class="btn" aria-expanded="${st.addMerc?"true":"false"}" onclick="BP.abrirAdd(${st.addMerc?"false":"true"})">+ mercado</button></div>
+     <div class="card" data-so-admin="1"><div class="flexbet"><h3 style="margin:0">🏪 Mercados da família</h3><button class="btn" aria-expanded="${st.addMerc?"true":"false"}" onclick="BP.abrirAdd(${st.addMerc?"false":"true"})">+ mercado</button></div>
        ${st.addMerc?`<div class="bp-add"><input id="bpMNome" aria-label="Nome do mercado" placeholder="nome (ex.: Tonin)" maxlength="40" autocomplete="off">
          <input id="bpMSite" aria-label="Endereço do site do mercado" inputmode="url" autocapitalize="none" autocorrect="off" spellcheck="false" placeholder="site (ex.: https://www.exemplo.com.br)" onkeydown="if(event.key==='Enter')BP.testarMercado()">
          <div class="row"><button class="btn primary" onclick="BP.testarMercado()">Testar e salvar</button><button class="btn" onclick="BP.abrirAdd(false)">Cancelar</button></div>
@@ -8884,6 +9072,28 @@ body.modo-hub #hub,body.modo-cp #cpApp{padding-bottom:96px}`;
 try{const st=document.createElement("style");st.textContent=BOLHA;document.head.appendChild(st);
   const b=document.createElement("button");b.id="iaBolha";b.type="button";b.setAttribute("aria-label","Conversar com o Gemini");b.innerHTML='<span aria-hidden="true">💭</span>';b.onclick=()=>CP.iaAbrir();document.body.appendChild(b);}catch(e){}
 })();}catch(e){window.__erroModulo=(window.__erroModulo||[]).concat("49b: "+e.message);}
+// ---------- o que é só do administrador (ver 03b-papel.js) ----------
+// Cada ação daqui pergunta o papel antes de rodar, e o botão dela some para quem só consulta.
+(function(){
+  const alvos=[
+    [globalThis,"",["exportar","importar","importarJuntar","resetar","restaurarBackupAuto","desfazerImportacao","esquecerAparelho",
+      "importarExtrato","aplicarFolha","aplicarLinhaFerias","criarMetaPosFerias","transferirEnvelope","agendarHospedagem","agendarItemC","criarCenarioFerias","conciliar","puxarTodasPendentes","renomearConta"]],
+    [CP,"CP.",["apagarCompra","excluirListas","excluirSelecionadas","ajustarCartao","originalCartao","editarCartao","novoCartao","removerCartao","financasCartao",
+      "salvarWorker","testarWorker","subirBackup","baixarBackup","restaurarAuto","arquivarListasTela","apelidoMercado","mercadoAqui","novoMercado"]],
+    [BP,"BP.",["testarMercado","removerMercado","removerLojas","importarLojas","salvarCidade","infUsar"]]];
+  const esconde=['[data-so-admin]','[onclick^="BP.infAbrir("]'];
+  alvos.forEach(([dono,pre,nomes])=>nomes.forEach(n=>{
+    const f=dono[n];if(typeof f!=="function")return;
+    dono[n]=function(){return PAPEL.trancado()?PAPEL.avisar():f.apply(this,arguments);};
+    const chamada=pre+n+"(";
+    esconde.push(`[onclick^="${chamada}"]`,`label:has(input[onchange^="${chamada}"])`,`input[onchange^="${chamada}"]`,`select[onchange^="${chamada}"]`);
+  }));
+  try{const st=document.createElement("style");st.textContent=esconde.map(s=>"body.papel-usuaria "+s).join(",")+"{display:none!important}";document.head.appendChild(st);}catch(e){}
+  try{PAPEL.marcar();}catch(e){}
+  const contas=render;render=function(){const r=contas.apply(this,arguments);PAPEL.fotografar();return r;};
+  // a Lista também redesenha: a classe precisa acompanhar (ex.: o PIN chegou pela sincronização)
+  const desenha=CP.render;CP.render=function(){PAPEL.marcar();return desenha.apply(this,arguments);};
+})();
 // ============ GRÁFICOS PÓS-RENDER ============
 function after(){
   // campos de número (data-num): mostra no padrão do Brasil (1.550,30); o ouvinte de 05-interface.js entende a digitação
