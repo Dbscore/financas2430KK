@@ -4768,7 +4768,7 @@ const FB_DOC="casas/principal";
 // Versão do app/formato. Vai no documento da nuvem e as REGRAS do Firestore exigem v >= esta versão
 // para gravar: apps antigos (ainda abertos em algum aparelho) não conseguem mais sobrescrever os
 // dados. Se a nuvem tiver uma versão MAIOR que a deste app, ele para de gravar e pede para recarregar.
-const APP_VERSAO_TXT="2026.12.30-1";
+const APP_VERSAO_TXT="2026.12.31-1";
 // número inteiro da versão, tirado do texto: "2026.10.02-9" → 2026100209 (sobe a cada publicação)
 const APP_VERSAO=(t=>{const m=t.match(/^(\d{4})\.(\d{2})\.(\d{2})-(\d+)$/);return m?+(m[1]+m[2]+m[3]+m[4].padStart(2,"0")):0;})(APP_VERSAO_TXT);
 marcarVersaoLocal();
@@ -5867,7 +5867,8 @@ CP.resumoPrecos=function(){return CP.vivos("produtos").map(p=>{const h=CP.histor
 // estimativa da lista pelos preços que você já pagou
 // estimativa de UM item (preço de referência recente > último preço pago); null = sem preço conhecido
 // quantidade usada na conta de dinheiro: preço por kg/L com item em g/ml divide por mil; preço de PACOTE com item em g/ml é um pacote
-CP.qtdConta=function(i,porKgL){const q=+i.qtd||1,un=String(i.un||"un").toLowerCase();return un==="g"||un==="ml"?(porKgL?q/1000:1):q;};
+CP.unErrada=(q,un)=>String(un||"").toLowerCase()==="kg"&&+q>=100; // "500 kg" numa lista de mercado é 500 g
+CP.qtdConta=function(i,porKgL){const q=+i.qtd||1,un=String(i.un||"un").toLowerCase();return un==="g"||un==="ml"||CP.unErrada(q,un)?(porKgL?q/1000:1):q;};
 CP.porKgL=u=>/^(kg|l|lt)$/i.test(String(u&&u.un||""));
 const porMedida=pr=>/^por /.test(String(pr.m||""));
 CP.estimativaItem=function(i){const pr=i.precoRef&&+i.precoRef.p>0&&dias(i.precoRef.d,hoje())<=2?i.precoRef:null;
@@ -6629,7 +6630,7 @@ CP.casar=function(linhas,itensLista,cnpj){
 // ---------- conferência: monta o rascunho a partir da nota (ou manual) ----------
 // rascunho = {listaId, mercado:{cnpj,nome,endereco}, data, chave, origem, linhas:[{desc,cod,qtd,un,vUnit,vTotal,itemId|null}],
 //             faltas:{itemId: "fica"|"faltou"|"outro"|"dispensado"|"pego"}, outro:{itemId:{mercado,valor}}, total, pagamento, valorVA}
-CP.rascunhoDaNota=function(n,lid){const its=lid?CP.itensParaNota(lid):[];
+CP.rascunhoDaNota=function(n,lid,fora){const its=lid?CP.itensParaNota(lid).filter(i=>!(fora&&fora.includes(i.id))):[]; // fora = itens já achados em outra nota desta compra
   const cas=CP.casar(n.itens,its,n.cnpj);
   const linhas=n.itens.map((x,i)=>Object.assign({},x,{itemId:cas[i]?cas[i].item.id:null,conf:cas[i]?cas[i].s:0}));
   const pagVA=(n.pagamentos||[]).filter(p=>p.tipo==="va").reduce((s,p)=>s+p.valor,0);
@@ -6651,7 +6652,7 @@ CP.pagamentoPendente=rc=>!!(rc&&rc.pagamentoIncerto&&!rc.pagamentoConfirmado);
 CP.rascunhoManual=function(lid){const its=lid?CP.itensParaNota(lid):[];
   const linhas=its.filter(i=>i.estado==="pego").map(i=>{const u=i.produtoId&&CP.ultimoPreco(i.produtoId);
     // item em g/ml: se o preço conhecido é por kg/L a linha vira kg/L (0,5 kg); se é de pacote, um pacote
-    let qtd=+i.qtd||1,un=(i.un||"un").toUpperCase();if(un==="G"||un==="ML"){const kg=CP.porKgL(u);qtd=CP.qtdConta(i,kg);un=kg?(un==="G"?"KG":"L"):"UN";}
+    let qtd=+i.qtd||1,un=(i.un||"un").toUpperCase();if(CP.unErrada(qtd,un))un="G";if(un==="G"||un==="ML"){const kg=CP.porKgL(u);qtd=CP.qtdConta(i,kg);un=kg?(un==="G"?"KG":"L"):"UN";}
     return{desc:i.nome,cod:"",qtd,un,vUnit:u?u.vUnit:0,vTotal:u?CP.r2(u.vUnit*qtd):0,itemId:i.id,conf:1};});
   const lv=lid&&CP.por("listas",lid),mq=lv&&((lv.vou&&lv.vou.mId)||lv.mercadoId),mv=mq&&CP.por("mercados",mq)?mq:""; // "Vou no" / "Vou ao mercado": o mercado escolhido já vem marcado
   return{listaId:lid||null,mercado:{},mercadoId:mv,data:CP.hoje(),chave:"",origem:"manual",linhas,faltas:{},outro:{},total:0,desconto:0,pagamento:CP.config().pagPadrao,valorVA:0};};
@@ -6681,6 +6682,16 @@ CP.sugestaoLigar=function(rc,k){const an=CP.analisar(rc),l=rc.linhas[k];if(!l||l
 // se não estava, o padrão é "fica": continua na MESMA lista (pode vir em outra nota). Só vai para a próxima lista se a pessoa mandar.
 CP.escolhaPadrao=it=>it.estado==="pego"?"pego":it.estado==="outroMercado"?"outro":"fica";
 // grava a compra: registro da compra (com itens e preços), aprende os nomes, atualiza a lista
+// Várias notas na mesma compra: cada uma continua sendo uma compra (mercado, chave e pagamento próprios);
+// rc.anteriores = as notas já lidas. Na conferência elas são SOMADAS; ao salvar, entram todas ou nenhuma.
+CP.juntarNotas=function(rc){const ant=rc&&rc.anteriores;if(!ant||!ant.length)return rc;const todas=ant.concat(rc);
+  return Object.assign({},rc,{anteriores:null,varias:todas.length,linhas:[].concat(...todas.map(d=>d.linhas)),total:CP.r2(todas.reduce((s,d)=>s+CP.analisar(d).total,0)),desconto:CP.r2(todas.reduce((s,d)=>s+(+d.desconto||0),0))});};
+CP.salvarNotas=function(rc){const ant=rc.anteriores||[];if(!ant.length){const r=CP.salvarCompra(rc);return Object.assign(r,{compras:[r.compra]});}
+  const todas=ant.concat(rc),chaves=todas.map(d=>d.chave).filter(Boolean); // confere tudo ANTES de gravar a primeira
+  if(todas.some(d=>CP.pagamentoPendente(d)))throw new Error("Diga como cada nota foi paga antes de salvar.");
+  if(new Set(chaves).size!==chaves.length||CP.comprasVivas().some(c=>chaves.includes(c.chave)))throw new Error("Uma destas notas já foi registrada. Tire a repetida e salve de novo.");
+  const compras=ant.map(d=>CP.salvarCompra(Object.assign({},d,{parcial:true})).compra);
+  const r=CP.salvarCompra(Object.assign({},rc,{anteriores:null}));return Object.assign(r,{compras:compras.concat(r.compra)});};
 CP.salvarCompra=function(rc){const a=CP.analisar(rc);
   if(CP.pagamentoPendente(rc))throw new Error("Diga como esta compra foi paga antes de salvar (a nota traz uma forma de pagamento que não reconheci).");
   const lVou=rc.listaId&&CP.por("listas",rc.listaId),vou=lVou&&lVou.vou?lVou.vou:null;
@@ -6711,7 +6722,7 @@ CP.salvarCompra=function(rc){const a=CP.analisar(rc);
   rc.linhas.forEach((l,i)=>{if(l.itemId)return;const d=CP.destinoExtra(l),pr=CP.por("produtos",itens[i].produtoId);if(!pr)return;
     if(d==="lista"&&rc.listaId&&CP.por("listas",rc.listaId))CP.salvarReg("itens",{listaId:rc.listaId,produtoId:pr.id,nome:pr.nome,qtd:+l.qtd||1,un:String(l.un||pr.un||"un").toLowerCase(),secao:pr.secao||CP.secaoDe(pr.nome),estado:"pego",preco:+l.vUnit||0,compraId:c.id,pegoPor:CP.eu().nome,pegoEm:Date.now(),aMais:true});
     else if(d==="proxima")extrasProxima.push({nome:pr.nome,qtd:+l.qtd||1,un:String(l.un||pr.un||"un").toLowerCase()});});
-  a.naoAchados.forEach(it=>{const escolha=rc.faltas[it.id]||CP.escolhaPadrao(it);
+  if(!rc.parcial)a.naoAchados.forEach(it=>{const escolha=rc.faltas[it.id]||CP.escolhaPadrao(it);
     if(escolha==="fica")return; // não mexe: o item segue pendente nesta lista
     if(escolha==="outro"){const o=rc.outro[it.id]||{};it.estado="outroMercado";it.outroMercado=String(o.mercado||"").slice(0,60);it.preco=+o.valor||0;}
     else if(escolha==="dispensado")it.estado="dispensado";
@@ -6722,7 +6733,7 @@ CP.salvarCompra=function(rc){const a=CP.analisar(rc);
   if(proxima.length||extrasProxima.length){let l2=CP.listasAbertas().find(l=>l.id!==rc.listaId);if(!l2){const fixo=rc.listaId?("prox-"+rc.listaId).slice(0,48):undefined;l2=(fixo&&CP.por("listas",fixo))||CP.novaLista("Faltou da última compra",fixo);} // id fixo: dois aparelhos que finalizam a mesma compra sem sinal chegam à MESMA lista
     proxima.forEach(it=>CP.addItem(l2.id,it.nome,it.qtd,it.un,it.mercadoId,it.id));extrasProxima.forEach(x=>CP.addItem(l2.id,x.nome,x.qtd,x.un));}
   // a lista só se fecha sozinha quando não resta item pendente NEM item "pego" esperando nota (pode haver outra nota: mantimento num mercado, o resto em outro)
-  let aguardando=0,ficam=0;if(rc.listaId){const l=CP.por("listas",rc.listaId);const todos=CP.itensDa(l?l.id:rc.listaId);aguardando=l?CP.itensParaNota(l.id).filter(i=>i.estado==="pego").length:0;ficam=todos.filter(i=>i.estado==="pendente").length;
+  let aguardando=0,ficam=0;if(rc.listaId&&!rc.parcial){const l=CP.por("listas",rc.listaId);const todos=CP.itensDa(l?l.id:rc.listaId);aguardando=l?CP.itensParaNota(l.id).filter(i=>i.estado==="pego").length:0;ficam=todos.filter(i=>i.estado==="pendente").length;
     if(l&&!todos.some(i=>i.estado==="pendente")&&!aguardando){l.status="fechada";l.fechada=CP.hoje();CP.salvarReg("listas",l);}}
   CP.precisaAnos=true;CP.gravar();
   return{compra:c,analise:a,faltou:proxima.length,aguardandoNota:aguardando,ficam};};
@@ -7179,7 +7190,9 @@ CP.criarLista=function(pedir){let nome=val("cpNovaLista");if(pedir){nome=prompt(
 CP.renomearLista=function(){const l=CP.por("listas",ui.lista);if(!l)return;const n=prompt("Nome da lista:",l.nome);if(!n)return;l.nome=n.slice(0,60);CP.salvarReg("listas",l);CP.gravar();CP.render();};
 CP.addItemTela=function(){const nome=val("cpItemNome").trim();if(!nome)return;
   if(!ui.lista){const l=CP.novaLista();ui.lista=l.id;}
-  const novoIt=CP.addItem(ui.lista,nome,CP.numBR(val("cpItemQtd"))||1,val("cpItemUn"),val("cpItemMerc")||undefined);CP.gravar();
+  const qtd=CP.numBR(val("cpItemQtd"))||1,emG=CP.unErrada(qtd,val("cpItemUn"));
+  const novoIt=CP.addItem(ui.lista,nome,qtd,emG?"g":val("cpItemUn"),val("cpItemMerc")||undefined);CP.gravar();
+  if(emG)toast("✓ Anotei <b>"+esc(fmtQtd(qtd))+" g</b> (estava marcado kg).");
   if(novoIt){const f=CP.secFechadas();if(f.delete(novoIt.secao||"Outros"))gravarSec(f);}
   try{BP.autoPreco(ui.lista);}catch(e){} // busca o preço de hoje em segundo plano (liga/desliga em Ajustes)
   const campo=$("cpItemNome");if(campo)campo.value="";
@@ -7220,7 +7233,7 @@ CP.pegar=function(id,quero){const t=Date.now();if(toques[id]&&t-toques[id]<400)r
 CP.editar=function(id){ui.editando=ui.editando===id?null:id;CP.render();};
 CP.salvarEdicao=function(id){const i=CP.por("itens",id);if(!i)return;const nome=val("cpEdNome").trim()||i.nome;
   if(nome!==i.nome){const p=CP.garantirProduto(nome);i.produtoId=p.id;i.nome=p.nome;}
-  i.qtd=CP.numBR(val("cpEdQtd"))||1;i.un=val("cpEdUn");i.secao=val("cpEdSec");
+  i.qtd=CP.numBR(val("cpEdQtd"))||1;i.un=val("cpEdUn");if(CP.unErrada(i.qtd,i.un)){i.un="g";toast("✓ Anotei <b>"+esc(fmtQtd(i.qtd))+" g</b> (estava marcado kg).");}i.secao=val("cpEdSec");
   const p=CP.por("produtos",i.produtoId);const emo=val("cpEdEmoji").trim().slice(0,8);
   if(p&&(p.secao!==i.secao||(emo&&emo!==emojiDe(i))||(!emo&&p.emoji))){p.secao=i.secao;if(emo)p.emoji=emo;else delete p.emoji;CP.salvarReg("produtos",p);} // aprende a seção e o emoji
   CP.salvarReg("itens",i);const mNovo=val("cpEdMerc");if(mNovo!==(i.mercadoId||""))CP.definirMercadoItem(id,mNovo); // trocar o mercado à mão apaga o preço de referência do outro
@@ -7235,9 +7248,10 @@ CP.desfazerRemover=function(){const d=ui.desfazer;ui.desfazer=null;if(!d||Date.n
 CP.euPego=function(sec){const eu=CP.eu().nome;CP.itensDa(ui.lista).filter(i=>(i.secao||"Outros")===sec&&i.estado==="pendente").forEach(i=>{i.resp=i.resp===eu?"":eu;CP.salvarReg("itens",i);});CP.gravar();CP.render();};
 
 // ---------- FINALIZAR / CONFERIR ----------
-CP.finalizar=function(){cupom={fotos:[],lendo:false,erro:"",vez:cupom.vez+1};rasc={etapa:"fonte",listaId:ui.lista};gravarRasc();ui.aba="conferir";CP.render();};
+CP.finalizar=function(){if(rasc&&rasc.anteriores&&rasc.anteriores.length&&rasc.listaId===ui.lista){ui.aba="conferir";CP.render();return;} // notas já lidas não se perdem
+  cupom={fotos:[],lendo:false,erro:"",vez:cupom.vez+1};rasc={etapa:"fonte",listaId:ui.lista};gravarRasc();ui.aba="conferir";CP.render();};
 function telaConferir(){
-  if(rasc.etapa==="fonte")return `<div class="card"><h3>🧾 Finalizar compra</h3><p class="note" style="margin-top:0">Escaneie o QR code do cupom: o app traz os itens e preços, confere com a lista e mostra o que veio a mais e o que faltou.</p>
+  if(rasc.etapa==="fonte")return `<div id="cpNotasBox">${notasHtml(rasc)}</div><div class="card"><h3>🧾 ${rasc.anteriores&&rasc.anteriores.length?"Nota "+(rasc.anteriores.length+1):"Finalizar compra"}</h3><p class="note" style="margin-top:0">Escaneie o QR code do cupom: o app traz os itens e preços, confere com a lista e mostra o que veio a mais e o que faltou.${rasc.anteriores?"":" Tem mais de uma nota? Leia uma de cada vez: depois da primeira aparece o botão para a próxima."}</p>
     <div class="cp-fontes"><button class="btn primary" onclick="CP.abrirCamera()">📷 Escanear QR da nota</button>
       <label class="btn">🖼️ Foto do QR<input type="file" accept="image/*" capture="environment" style="display:none" onchange="CP.fotoQR(this)"></label>
       <button class="btn" onclick="CP.fecharCamera();CP.ui.colar=!CP.ui.colar;CP.render()">🔗 Colar link ou texto da nota</button>
@@ -7248,13 +7262,14 @@ function telaConferir(){
     ${ui.colar?`<textarea id="cpColar" rows="6" style="width:100%;margin-top:10px" placeholder="Cole aqui o link do QR code, ou o texto da página da nota (abra a nota, selecione tudo, copie)"></textarea>
       <button class="btn primary" style="margin-top:6px" onclick="CP.lerColado()">Ler</button>`:""}
     ${CP.temIntermediario()?"":`<p class="note">ℹ️ Sem o intermediário configurado (Ajustes), o QR traz mercado e data; para os itens, toque em "abrir a nota", copie o texto da página e cole aqui.</p>`}
-    <div class="row" style="margin-top:10px"><button class="btn" onclick="CP.cancelarConf()">cancelar</button></div></div>`;
-  const rc=rasc,an=CP.analisar(rc),its=rc.listaId?CP.itensParaNota(rc.listaId).filter(i=>i.estado!=="faltou"):[];
+    <div class="row" style="margin-top:10px"><button class="btn" onclick="CP.cancelarConf()">${rasc.anteriores&&rasc.anteriores.length?"← voltar para a nota anterior":"cancelar"}</button></div></div>`;
+  const rc=rasc,an=CP.analisar(rc),junto=CP.juntarNotas(rc),anJ=junto===rc?an:CP.analisar(junto),nAnt=(rc.anteriores||[]).length,ja=usados(),
+    its=rc.listaId?CP.itensParaNota(rc.listaId).filter(i=>i.estado!=="faltou"&&!ja.includes(i.id)):[];
   const mercados=CP.vivos("mercados").sort((a,b)=>String(a.apelido||a.nome).localeCompare(String(b.apelido||b.nome),"pt-BR"));
   const mid=rc.mercadoId||(rc.mercado&&rc.mercado.cnpj?CP.idMercadoCnpj(rc.mercado.cnpj):"");
   const novoMerc=rc.mercado&&rc.mercado.cnpj&&!CP.por("mercados",mid);
   const opItem=sel=>`<option value="">➕ a mais (não estava na lista)</option>`+its.map(i=>`<option value="${esc(i.id)}" ${i.id===sel?"selected":""}>${esc(i.nome)} (${esc(fmtQtd(i.qtd))} ${esc(i.un||"un")})</option>`).join("");
-  return `<div class="card"><div class="flexbet"><h3 style="margin:0">🧾 Conferir compra</h3><span class="pill">${rc.origem==="nfce"?"nota fiscal":"sem nota"}</span></div>
+  return `<div id="cpNotasBox">${notasHtml(rc)}</div><div class="card"><div class="flexbet"><h3 style="margin:0">🧾 Conferir ${nAnt?"a nota "+(nAnt+1):"compra"}</h3><span class="pill">${rc.origem==="nfce"?"nota fiscal":"sem nota"}</span></div>
     <div class="row" style="margin-top:8px">
       <label class="note" style="margin:0">Mercado <select onchange="CP.rcMercadoSel(this.value)">${novoMerc?`<option value="" selected>${esc(rc.mercado.nome||"novo")} · CNPJ ${esc(CP.fmtCnpj(rc.mercado.cnpj))} (novo)</option>`:`<option value="">— escolha —</option>`}
         ${mercados.map(m=>`<option value="${esc(m.id)}" ${m.id===mid&&!novoMerc?"selected":""}>${esc(m.apelido||m.nome)}</option>`).join("")}</select></label>
@@ -7271,7 +7286,7 @@ function telaConferir(){
       <div class="row"><a class="btn" href="${esc(rc.link)}" target="_blank" rel="noopener noreferrer">🧾 Abrir a nota</a><button class="btn primary" id="cpColarCopiado" onclick="CP.colarCopiado()">📋 Colar o que copiei</button></div>
       <p class="note" style="margin:8px 0 4px">Não deu? Fotografe o próprio cupom:</p>${cupomHtml()}</div>`:""}
   </div>
-  <div id="cpPassou">${passouHtml(rc,an)}</div>
+  <div id="cpPassou">${passouHtml(junto,anJ)}</div>
   <div class="card"><h3>Itens ${rc.origem==="nfce"?(rc.porFoto?"lidos na foto":"da nota"):"comprados"} (${rc.linhas.length})</h3>
     ${rc.porFoto?`<div id="cpSomaCupom">${somaCupomHtml(rc)}</div>`:""}
     ${rc.linhas.map((ln,k)=>`<div class="cp-linha ${ln.itemId?"":"extra"}">
@@ -7283,9 +7298,9 @@ function telaConferir(){
     ${rc.origem!=="nfce"?`<div class="row" style="margin-top:8px"><input id="cpExDesc" placeholder="item a mais" list="cpProdutos2"><input id="cpExQtd" type="text" inputmode="decimal" data-cpnum="q" value="1" aria-label="quantidade" style="width:70px"><input id="cpExV" type="text" inputmode="decimal" data-cpnum="2" aria-label="preço" placeholder="preço"><button class="btn" onclick="CP.rcExtra()">+ adicionar</button></div>
       <datalist id="cpProdutos2">${CP.vivos("produtos").map(p=>`<option value="${esc(p.nome)}">`).join("")}</datalist>`:""}
   </div>
-  ${an.naoAchados.length?`<div class="card cp-faltas"><h3>⚠️ Da lista, não ${rc.origem==="nfce"?"veio nesta nota":"está marcado como pego"} (${an.naoAchados.length})</h3>
-    <p class="note">Se você não mexer, eles <b>continuam na lista</b> (dá para carregar outra nota depois).</p>${naoMaisHtml(rc,an)}
-    ${an.naoAchados.map(i=>{const e=rc.faltas[i.id]||CP.escolhaPadrao(i),o=rc.outro[i.id]||{};return `<div class="cp-linha">
+  ${anJ.naoAchados.length?`<div class="card cp-faltas"><h3>⚠️ Da lista, não ${nAnt?"veio em nenhuma nota":rc.origem==="nfce"?"veio nesta nota":"está marcado como pego"} (${anJ.naoAchados.length})</h3>
+    <p class="note">Se você não mexer, eles <b>continuam na lista</b> (dá para carregar outra nota depois).</p>${naoMaisHtml(rc,anJ)}
+    ${anJ.naoAchados.map(i=>{const e=rc.faltas[i.id]||CP.escolhaPadrao(i),o=rc.outro[i.id]||{};return `<div class="cp-linha">
       <div><b>${esc(i.nome)}</b> <span class="note" style="margin:0">${esc(fmtQtd(i.qtd))} ${esc(i.un||"un")}</span>${i.estado==="pego"?' <span class="pill rose">estava marcado como pego — não achei na nota</span>':""}</div>
       <select class="cp-sel" onchange="CP.rcFalta('${A(i.id)}',this.value)">
         ${i.estado==="pendente"?`<option value="fica" ${e==="fica"?"selected":""}>vou comprar ainda ou vem em outra nota → continua na lista</option>`:""}
@@ -7297,14 +7312,15 @@ function telaConferir(){
   <div class="card"><h3>🧮 Fechamento do caixa</h3><p class="note" style="margin-top:0">Confira os três números: o que a <b>nota</b> diz, o que o <b>mercado</b> cobrou (digite o total do caixa ou da maquininha) e a soma do <b>app</b>.</p>
     <label class="note" style="margin:0">Total que o mercado cobrou <input id="cpMercadoIn" type="text" inputmode="decimal" data-cpnum="2" value="${rc.digitadoMercado>0?esc(CP.fmtNum(rc.digitadoMercado,2)):""}" placeholder="0,00" aria-label="total que o mercado cobrou" oninput="CP.rcMercado(this.value)"></label>
     <div id="cpCaixa" style="margin-top:8px">${caixaHtml(rc)}</div></div>
-  <div class="card"><h3>Resumo</h3>
+  <div class="card"><h3>Resumo${nAnt?" da nota "+(nAnt+1):""}</h3>
     <table><tbody id="cpResA">${resumoA(an)}</tbody>
       <tbody><tr><td>Total pago</td><td class="n">${rc.origem==="nfce"&&rc.total?`<b>${F(an.total)}</b>`:`<input id="cpTotalIn" type="text" inputmode="decimal" data-cpnum="2" value="${rc.total>0?esc(CP.fmtNum(rc.total,2)):""}" aria-label="total pago" placeholder="${esc(CP.fmtNum(an.soma,2))}" oninput="CP.rcDigCampo('total',this.value)">`}</td></tr></tbody>
       <tbody id="cpResB">${resumoB(rc,an)}</tbody></table>
     <div class="row" style="margin-top:10px"><label class="note" style="margin:0">Pagamento <select aria-label="forma de pagamento" onchange="CP.rcPagamento(this.value)">${Object.entries(PAG).map(([k,n])=>`<option value="${k}" ${k===rc.pagamento?"selected":""}>${n}</option>`).join("")}</select></label>
       ${rc.pagamento==="misto"?`<label class="note" style="margin:0">pago com VA <input type="text" inputmode="decimal" data-cpnum="2" value="${rc.valorVA>0?esc(CP.fmtNum(rc.valorVA,2)):""}" aria-label="valor pago com VA" oninput="CP.rcDigCampo('valorVA',this.value)"></label>`:""}</div>
-    ${vaNumCartoes(rc)}<div style="margin-top:8px" id="cpResVA">${cardVR(vaDe(rc,an),rc.cartaoId,rc.data)}</div>
-    <div class="row" style="margin-top:12px"><button class="btn primary" style="flex:1" onclick="CP.confirmarCompra()">✔ Salvar compra</button><button class="btn" onclick="CP.cancelarConf()">cancelar</button></div></div>`;}
+    ${vaNumCartoes(rc)}<div style="margin-top:8px" id="cpResVA">${cardVR(vaTotal(rc,an),rc.cartaoId,rc.data)}</div>${saldoValeHtml(rc,vaTotal(rc,an))}
+    ${rc.listaId?`<div id="cpMaisNota" style="margin-top:12px"><b>🧾 Tem mais de uma nota desta compra?</b><button class="btn" style="width:100%;margin-top:6px" onclick="CP.maisNota()">➕ Sim, ler a próxima nota</button></div>`:""}
+    <div class="row" style="margin-top:12px"><button class="btn primary" style="flex:1" onclick="CP.confirmarCompra()">✔ Salvar ${nAnt?"as "+(nAnt+1)+" notas":"compra"}</button><button class="btn" onclick="CP.cancelarConf()">${nAnt?"tirar esta nota":"cancelar"}</button></div></div>`;}
 // ---------- foto do cupom (Gemini): para quando o QR não lê ou a Sefaz não entrega os itens ----------
 let cupom={fotos:[],lendo:false,erro:"",vez:0};
 function cupomHtml(){const n=cupom.fotos.length;
@@ -7324,8 +7340,8 @@ CP.cupomLer=async function(){if(!rasc||cupom.lendo||!cupom.fotos.length)return;c
   try{const j=await CP.iaLerCupom(cupom.fotos);if(vez!==cupom.vez||rasc!==antes)return;
     const n=CP.dadosDoCupom(j,{chave:antes.chave,cnpj:antes.mercado&&antes.mercado.cnpj});
     if(!n.itens.length)throw new Error("Não achei itens na foto. Tire mais de perto, com o cupom esticado e boa luz.");
-    const novo=CP.rascunhoDaNota(n,antes.listaId);novo.linhasDaNota=true;novo.porFoto=true;if(antes.link)novo.link=antes.link;
-    rasc=novo;cupom={fotos:[],lendo:false,erro:"",vez};gravarRasc();CP.render();}
+    const novo=CP.rascunhoDaNota(n,antes.listaId,usados());novo.linhasDaNota=true;novo.porFoto=true;if(antes.link)novo.link=antes.link;
+    cupom={fotos:[],lendo:false,erro:"",vez};if(porRasc(novo))gravarRasc();CP.render();}
   catch(e){if(vez!==cupom.vez)return;cupom.lendo=false;cupom.erro=(e&&e.message)||"Não consegui ler o cupom.";CP.render();}};
 // a soma dos itens lidos fecha com o total impresso? (é a conferência contra erro de leitura)
 function somaCupomHtml(rc){const soma=CP.r2(rc.linhas.reduce((s,l)=>s+(+l.vTotal||0),0)-(+rc.desconto||0)),total=+rc.total||0;if(!(total>0))return"";
@@ -7369,7 +7385,8 @@ function resumoA(an){return `<tr><td>Soma dos itens</td><td class="n">${F(an.som
 function resumoB(rc,an){const sp=rc.origem!=="nfce"?semPreco(rc):0,sg=v=>(v>0?"+":v<0?"−":"")+F(Math.abs(v));
   return `${sp?`<tr><td colspan="2" class="rose"><b>⚠ ${sp} ${sp===1?"item sem preço":"itens sem preço"}</b> (vai entrar como R$ 0,00)</td></tr>`:""}
       ${Math.abs(an.difSoma)>=.01?`<tr><td>${an.difSoma<0?"Descontos":"Diferença"}</td><td class="n ${an.difSoma<0?"teal":"rose"}">${F(an.difSoma)}</td></tr>`:""}
-      ${an.extras.length?`<tr><td>A mais (${an.extras.length} item(ns) fora da lista)</td><td class="n rose">${F(an.somaExtras)}</td></tr>`:""}`;}
+      ${an.extras.length?`<tr><td>A mais (${an.extras.length} item(ns) fora da lista)</td><td class="n rose">${F(an.somaExtras)}</td></tr>`:""}
+      ${rc.pagamento==="misto"&&+rc.valorVA>0?`<tr><td>Do vale (VR/VA)</td><td class="n">${F(Math.min(+rc.valorVA,an.total))}</td></tr><tr><td>Do seu bolso (não desconta do vale)</td><td class="n">${F(Math.max(0,CP.r2(an.total-(+rc.valorVA))))}</td></tr>`:""}`;}
 // UM cartão só: quanto passou nos itens da lista que vieram (previsto × cobrado) e a conta que fecha no total da nota
 function passouHtml(rc,an){if(!rc.listaId)return"";const l=CP.por("listas",rc.listaId),v=l&&l.vou;
   const casados=rc.linhas.filter(x=>x.itemId).length,com=casados-an.semPrevN,nao=an.naoAchados.length;
@@ -7384,8 +7401,8 @@ function passouHtml(rc,an){if(!rc.listaId)return"";const l=CP.por("listas",rc.li
       ${an.semPrevN?lin(`Itens da lista sem preço previsto (${an.semPrevN})`,F(an.semPrevPago)):""}
       ${an.extras.length?lin(`Fora da lista (${an.extras.length} ${it(an.extras.length)})`,F(an.somaExtras),"rose"):""}
       ${Math.abs(an.difSoma)>=.01?lin(an.difSoma<0?"Descontos":"Diferença",F(an.difSoma)):""}
-      ${lin("<b>Total da nota</b>",`<b>${F(an.total)}</b>`)}</table>
-    ${nao?`<p class="note" style="margin:4px 0 0">${CP.fmtNum(nao,0)} ${nao===1?"item da lista não está":"itens da lista não estão"} nesta nota${an.prevNao?` (${nao===1?"previsto":"previstos"} em ${F(an.prevNao)})`:""}: não ${nao===1?"entra":"entram"} na conta.</p>`:""}
+      ${lin(`<b>Total ${rc.varias?"das "+rc.varias+" notas":"da nota"}</b>`,`<b>${F(an.total)}</b>`)}</table>
+    ${nao?`<p class="note" style="margin:4px 0 0">${CP.fmtNum(nao,0)} ${nao===1?"item da lista não está":"itens da lista não estão"} ${rc.varias?"em nenhuma nota":"nesta nota"}${an.prevNao?` (${nao===1?"previsto":"previstos"} em ${F(an.prevNao)})`:""}: não ${nao===1?"entra":"entram"} na conta.</p>`:""}
     ${v?`<p class="note" style="margin:4px 0 0">Previsto = os preços de quando você tocou em 🚗 Vou neste mercado (${esc(v.rede)}). O preço do site pode ser diferente do da loja.</p>`:""}
     ${an.extras.length&&nao?`<p class="note" style="margin:4px 0 0">⚠ Há linha da nota “a mais” e item da lista sem nota. Se for o mesmo produto com outro nome, use “ligar” na linha.</p>`:""}</div>`;}
 function ligarHtml(rc,k){let it=null;try{it=CP.sugestaoLigar(rc,k);}catch(e){}return it?`<button class="btn cp-mini" aria-label="ligar ${esc(rc.linhas[k].desc)} ao item ${esc(it.nome)} da lista" onclick="CP.rcLinha(${k},'itemId','${A(it.id)}')">🔗 é “${esc(it.nome)}” da lista?</button>`:"";}
@@ -7397,8 +7414,9 @@ let tRasc=null;
 function gravarRascLogo(){clearTimeout(tRasc);tRasc=setTimeout(gravarRasc,300);}
 function atualizarTotais(){if(!rasc||rasc.etapa==="fonte")return;
   rasc.linhas.forEach((l,k)=>{const e=$("cpLT"+k);if(e)e.textContent=F(l.vTotal);});
-  const an=CP.analisar(rasc);const ta=$("cpResA"),tb=$("cpResB"),ti=$("cpTotalIn");if(ta)ta.innerHTML=resumoA(an);if(tb)tb.innerHTML=resumoB(rasc,an);const tp=$("cpPassou");if(tp)tp.innerHTML=passouHtml(rasc,an);if(ti&&ti.placeholder!==undefined)ti.placeholder=CP.fmtNum(an.soma,2);
-  const v=$("cpResVA");if(v){v.innerHTML=cardVR(vaDe(rasc,an),rasc.cartaoId,rasc.data);}
+  const an=CP.analisar(rasc);const ta=$("cpResA"),tb=$("cpResB"),ti=$("cpTotalIn");if(ta)ta.innerHTML=resumoA(an);if(tb)tb.innerHTML=resumoB(rasc,an);const junto=CP.juntarNotas(rasc);const tp=$("cpPassou");if(tp)tp.innerHTML=passouHtml(junto,junto===rasc?an:CP.analisar(junto));
+  const nb=$("cpNotasBox");if(nb&&rasc.anteriores)nb.innerHTML=notasHtml(rasc);if(ti&&ti.placeholder!==undefined)ti.placeholder=CP.fmtNum(an.soma,2);
+  const v=$("cpResVA");if(v){v.innerHTML=cardVR(vaTotal(rasc,an),rasc.cartaoId,rasc.data);}
   const sc=$("cpSomaCupom");if(sc)sc.innerHTML=somaCupomHtml(rasc);
   const cx=$("cpCaixa");if(cx)cx.innerHTML=caixaHtml(rasc);}
 CP.rcDig=function(i,k,txt,el){const l=rasc&&rasc.linhas[i];if(!l)return;l[k]=CP.numBR(txt);if(el&&el.classList&&k==="vUnit"){el.classList.toggle("sem-preco",!(+l.vUnit>0));if(+l.vUnit>0)el.removeAttribute("aria-invalid");else el.setAttribute("aria-invalid","true");}l.vTotal=CP.r2((+l.qtd||0)*(+l.vUnit||0));gravarRascLogo();atualizarTotais();};
@@ -7411,14 +7429,49 @@ CP.rcTirar=function(i){rasc.linhas.splice(i,1);gravarRasc();CP.render();};
 CP.rcExtra=function(){const d=val("cpExDesc").trim();if(!d)return;const q=CP.numBR(val("cpExQtd"))||1,v=CP.numBR(val("cpExV"));rasc.linhas.push({desc:d,cod:"",qtd:q,un:"UN",vUnit:v,vTotal:CP.r2(q*v),itemId:null,conf:1});gravarRasc();CP.render();};
 CP.rcFalta=function(id,v){rasc.faltas[id]=v;gravarRasc();CP.render();};
 // um toque só para quem não vai comprar mais: troca entre "continua na lista" e "próxima lista"
-CP.rcFaltaTodos=function(v){CP.analisar(rasc).naoAchados.forEach(i=>{const e=rasc.faltas[i.id]||CP.escolhaPadrao(i);if(i.estado==="pendente"&&(e==="fica"||e==="faltou"))rasc.faltas[i.id]=v;});gravarRasc();CP.render();};
+CP.rcFaltaTodos=function(v){CP.analisar(CP.juntarNotas(rasc)).naoAchados.forEach(i=>{const e=rasc.faltas[i.id]||CP.escolhaPadrao(i);if(i.estado==="pendente"&&(e==="fica"||e==="faltou"))rasc.faltas[i.id]=v;});gravarRasc();CP.render();};
 function naoMaisHtml(rc,an){const de=v=>an.naoAchados.filter(i=>i.estado==="pendente"&&(rc.faltas[i.id]||CP.escolhaPadrao(i))===v).length,f=de("fica"),p=de("faltou");
   return f?`<button class="btn cp-mini" onclick="CP.rcFaltaTodos('faltou')">Nada mais vem: passar ${f===1?"este item":"os "+f} para a próxima lista</button>`
     :(p?`<button class="btn cp-mini" onclick="CP.rcFaltaTodos('fica')">↺ Manter na lista atual</button>`:"");}
 CP.rcOutro=function(id,k,v){rasc.outro[id]=Object.assign(rasc.outro[id]||{},{[k]:v});gravarRasc();};
 CP.novoMercadoConf=function(){const n=prompt("Nome do mercado:");if(!n)return;const m=CP.garantirMercado({nome:n});CP.gravar();CP.rc("mercadoId",m.id);};
-CP.cancelarConf=function(){if(rasc&&rasc.etapa!=="fonte"&&!confirm("Descartar esta conferência?"))return;CP.fecharCamera();cupom={fotos:[],lendo:false,erro:"",vez:cupom.vez+1};rasc=null;gravarRasc();ui.colar=false;ui.aba="lista";CP.render();};
-CP.semNota=function(){const lid=rasc&&rasc.listaId;rasc=CP.rascunhoManual(lid);gravarRasc();CP.render();};
+CP.cancelarConf=function(){const ant=(rasc&&rasc.anteriores)||[];
+  if(rasc&&rasc.etapa!=="fonte"&&!confirm(ant.length?"Tirar só esta nota? "+(ant.length===1?"A anterior continua.":"As anteriores continuam."):"Descartar esta conferência?"))return;
+  CP.fecharCamera();cupom={fotos:[],lendo:false,erro:"",vez:cupom.vez+1};ui.colar=false;
+  if(ant.length){const v=ant[ant.length-1];v.anteriores=ant.slice(0,-1);rasc=v;gravarRasc();CP.render();return;}
+  rasc=null;gravarRasc();ui.aba="lista";CP.render();};
+CP.semNota=function(){const lid=rasc&&rasc.listaId;porRasc(CP.rascunhoManual(lid));gravarRasc();CP.render();};
+// ---------- várias notas na mesma compra ----------
+const usados=()=>[].concat(...((rasc&&rasc.anteriores)||[]).map(d=>d.linhas.map(l=>l.itemId))).filter(Boolean);
+// troca o rascunho da nota ATUAL sem perder as que já foram lidas
+function porRasc(novo){const ant=(rasc&&rasc.anteriores)||[];
+  if(ant.length){if(novo.chave&&(ant.some(d=>d.chave===novo.chave)||CP.comprasVivas().some(c=>c.chave===novo.chave))){toast("⚠️ Essa nota já entrou. Leia a outra.");return false;}
+    if(novo.origem==="manual"){const u=usados();novo.linhas=novo.linhas.filter(l=>!u.includes(l.itemId));}
+    novo.anteriores=ant;}
+  rasc=novo;return true;}
+const nomeDaNota=d=>d.mercadoApelido||(d.mercadoId&&CP.nomeMercado(d.mercadoId))||(d.mercado&&(d.mercado.cnpj||d.mercado.nome)&&CP.nomeSugerido(d.mercado))||"mercado não informado";
+const vaTotal=(rc,an)=>CP.r2(((rc&&rc.anteriores)||[]).reduce((s,d)=>s+vaDe(d,CP.analisar(d)),0)+vaDe(rc,an));
+function notaTxt(d){const an=CP.analisar(d),va=vaDe(d,an),n=d.linhas.length;return`${esc(nomeDaNota(d))} · <b>${F(an.total)}</b> · ${n} ${n===1?"item":"itens"}${va>0?" · no vale "+F(va):""}`;}
+function notasHtml(rc){const ant=rc.anteriores||[];if(!ant.length)return"";const n=ant.length+1;
+  return`<div class="card" id="cpNotas"><b>🧾 ${n} notas nesta compra</b>
+    ${ant.map((d,k)=>`<div class="cp-linha"><div>Nota ${k+1}: ${notaTxt(d)}</div><div class="row"><button class="btn cp-mini" onclick="CP.reverNota(${k})">rever</button><button class="btn cp-mini" onclick="CP.tirarNota(${k})">tirar</button></div></div>`).join("")}
+    ${rc.etapa==="fonte"?`<p class="note" style="margin:6px 0 0">✅ Guardada. Agora leia a nota ${n}.</p>`:`<p class="note" style="margin:6px 0 0">Nota ${n} (aberta abaixo): ${notaTxt(rc)}</p><p style="margin:6px 0 0"><b>Total das ${n} notas: ${F(CP.juntarNotas(rc).total)}</b></p>`}</div>`;}
+CP.maisNota=function(){if(!rasc||rasc.etapa==="fonte")return;
+  {const nm=$("cpMercNome");if(nm&&!nm.disabled)rasc.mercadoApelido=String(nm.value||"").trim();}
+  if(CP.pagamentoPendente(rasc)||valeHtml(rasc)){toast("👆 Primeiro responda, no alto da tela, como esta nota foi paga.");if(window.scrollTo)window.scrollTo(0,0);return;}
+  if(!rasc.linhas.length&&!(+rasc.total>0)){toast("Esta nota ainda está vazia.");return;}
+  {const sp=rasc.origem!=="nfce"?semPreco(rasc):0;if(sp&&!confirm(sp+(sp===1?" item está":" itens estão")+" sem preço (entra como R$ 0,00). Ler a próxima mesmo assim?"))return;}
+  clearTimeout(tRasc);tRasc=null;
+  const atual=Object.assign({},rasc),ant=(atual.anteriores||[]).concat(atual);delete atual.anteriores;delete atual.saldoDepois;
+  cupom={fotos:[],lendo:false,erro:"",vez:cupom.vez+1};ui.colar=false;rasc={etapa:"fonte",listaId:atual.listaId,anteriores:ant};gravarRasc();CP.render();if(window.scrollTo)window.scrollTo(0,0);};
+CP.reverNota=function(k){const ant=((rasc&&rasc.anteriores)||[]).slice(),v=ant.splice(k,1)[0];if(!v)return;
+  const atual=Object.assign({},rasc);delete atual.anteriores;if(atual.etapa!=="fonte")ant.push(atual);
+  v.anteriores=ant;rasc=v;gravarRasc();CP.render();if(window.scrollTo)window.scrollTo(0,0);};
+CP.tirarNota=function(k){const ant=((rasc&&rasc.anteriores)||[]).slice();if(!ant[k]||!confirm("Tirar esta nota da compra?"))return;ant.splice(k,1);rasc.anteriores=ant;gravarRasc();CP.render();};
+// o cartão de vale pode ter sobra ou recarga que o app não sabe: a pessoa diz quanto ficou
+function saldoValeHtml(rc,va){if(!(va>0)||(typeof PAPEL!=="undefined"&&PAPEL.trancado()))return"";
+  return`<label class="note" style="display:block;margin:0 0 4px">Quanto ficou no cartão depois desta compra? <input id="cpSaldoDepois" type="text" inputmode="decimal" data-cpnum="2" value="${rc.saldoDepois!=null?esc(CP.fmtNum(rc.saldoDepois,2)):""}" placeholder="opcional" style="width:100%" oninput="CP.rcSaldo(this.value)"></label><p class="note" style="margin:0 0 8px">Se o saldo acima estiver errado (sobra de antes ou recarga), digite o que está no cartão. O app passa a usar esse valor.</p>`;}
+CP.rcSaldo=function(t){if(!rasc)return;rasc.saldoDepois=/\d/.test(String(t))?CP.numBR(t):null;gravarRascLogo();};
 CP.confirmarCompra=function(){if(!rasc)return;
   clearTimeout(tRasc);tRasc=null;
   {const nm=$("cpMercNome");if(nm&&!nm.disabled)rasc.mercadoApelido=String(nm.value||"").trim();}
@@ -7430,25 +7483,27 @@ CP.confirmarCompra=function(){if(!rasc)return;
   if(!rasc.linhas.length&&!(+rasc.total>0)){alert("Adicione pelo menos um item ou o total pago.");return;}
   {const sp=rasc.origem!=="nfce"?semPreco(rasc):0;if(sp&&!confirm(sp+(sp===1?" item está":" itens estão")+" sem preço (entra como R$ 0,00 e atrapalha as comparações). Salvar mesmo assim?"))return;}
   if(!rasc.mercadoId&&!(rasc.mercado&&(rasc.mercado.cnpj||rasc.mercado.nome))&&!confirm("Salvar sem dizer o mercado? (o histórico por mercado fica sem esta compra)"))return;
-  try{const r=CP.salvarCompra(rasc);const ym=CP.ymDe(r.compra.data),vale=CP.resumoCartoes(CP.hoje()).filter(s=>s.saldo!=null);
+  try{const saldo=rasc.saldoDepois,cartao=rasc.cartaoId,quando=rasc.data;const r=CP.salvarNotas(rasc);
+    if(saldo!=null)try{CP.ajustarSaldoCartao(cartao||CP.cartoesVR()[0].id,quando,{saldoAgora:saldo,usouTudo:saldo===0});CP.gravar();}catch(e){alert("A compra foi salva, mas o saldo do cartão não: "+e.message);}
+    const ym=CP.ymDe(r.compra.data),vale=CP.resumoCartoes(quando).filter(s=>s.saldo!=null),extras=[].concat(...r.compras.map(c=>c.itens.filter(x=>x.extra)));
     rasc=null;gravarRasc();ui.colar=false;ui.aba="historico";ui.mes=ym;CP.render();
     const mais=[r.ficam?`${r.ficam} sem pegar`:"",r.aguardandoNota?`${r.aguardandoNota} pego(s) esperando nota`:""].filter(Boolean).join(" e ");
-    toast(`✔ Compra salva: <b>${F(CP.totalCompra(r.compra))}</b>`+vale.map(s=>`<br>💳 ${esc(s.nome)}: <b class="${s.saldo>=0?"teal":"rose"}">${F(s.saldo)}</b>`).join("")+(r.analise.extras.length?`<br>➕ a mais: ${F(r.analise.somaExtras)}`:"")+(r.faltou?`<br>⚠️ ${r.faltou} item(ns) foram para a próxima lista`:"")+(mais?`<br>🧾 A lista continua aberta: ${mais}. Para outra nota, toque em Finalizar compra; se acabou, ✔ Fechar lista.`:""));
+    toast(`✔ ${r.compras.length>1?r.compras.length+" notas salvas":"Compra salva"}: <b>${F(r.compras.reduce((s,c)=>s+CP.totalCompra(c),0))}</b>`+vale.map(s=>`<br>💳 ${esc(s.nome)}: <b class="${s.saldo>=0?"teal":"rose"}">${F(s.saldo)}</b>`).join("")+(extras.length?`<br>➕ a mais: ${F(extras.reduce((s,x)=>s+(+x.vTotal||0),0))}`:"")+(r.faltou?`<br>⚠️ ${r.faltou} item(ns) foram para a próxima lista`:"")+(mais?`<br>🧾 A lista continua aberta: ${mais}. Para outra nota, toque em Finalizar compra; se acabou, ✔ Fechar lista.`:""));
   }catch(e){alert(e.message);}};
 // QR → link/chave → itens (pelo intermediário) ou só o cabeçalho
 async function processarNota(texto){
   const lid=rasc&&rasc.listaId;let erroLeitura="";
   try{
     const direto=CP.lerNota(texto);
-    if(direto.itens.length){rasc=CP.rascunhoDaNota(direto,lid);rasc.linhasDaNota=true;gravarRasc();CP.render();return;}
+    if(direto.itens.length){const d=CP.rascunhoDaNota(direto,lid,usados());d.linhasDaNota=true;if(porRasc(d)){gravarRasc();CP.render();}return;}
     const link=CP.linkNota(texto),k=CP.lerChave(texto);
     if(!link&&!k){alert("Não reconheci uma nota fiscal neste texto/QR.");return;}
     if(link&&CP.temIntermediario()){toast("⏳ Buscando os itens da nota…");
-      try{const n=await CP.baixarNota(link);rasc=CP.rascunhoDaNota(n,lid);rasc.linhasDaNota=true;rasc.link=link;gravarRasc();CP.render();return;}
+      try{const n=await CP.baixarNota(link);const d=CP.rascunhoDaNota(n,lid,usados());d.linhasDaNota=true;d.link=link;if(porRasc(d)){gravarRasc();CP.render();}return;}
       catch(e){erroLeitura=CP.erroNota(e);toast("⚠️ Não consegui abrir a nota pelo intermediário. Veja o passo a passo na tela.");}}
     // sem itens: monta com o que a chave diz (mercado, data) e os itens pegos da lista; os preços você completa ou cola o texto
     const base=CP.rascunhoManual(lid);Object.assign(base,{origem:"nfce",chave:k?k.chave:"",link:link||"",mercado:{cnpj:k?k.cnpj:""},data:CP.hoje()});
-    base.origem="manual";base.chaveLida=true;rasc=base;rasc.link=link||"";if(erroLeitura)rasc.erroNota=erroLeitura;gravarRasc();CP.render();
+    base.origem="manual";base.chaveLida=true;base.link=link||"";if(erroLeitura)base.erroNota=erroLeitura;if(porRasc(base)){gravarRasc();CP.render();}
   }catch(e){alert(e.message);}}
 CP.lerColado=function(){const t=val("cpColar");if(!t.trim())return;
   // colou o texto da nota depois de já ter o cabeçalho: mantém a lista e a data escolhidas
@@ -7504,6 +7559,8 @@ function telaListas(){const todas=CP.vivos("listas"),atual=CP.ymAtual();
   ${r.n?`<div class="card cp-aviso" id="cpSelListas" role="status"><b>${r.n} selecionada${r.n===1?"":"s"}</b> · ${CP.fmtNum(r.itens,0)} itens · ${CP.fmtNum(r.pegos,0)} pegos${r.faltou?` · ${r.faltou} faltaram`:""}${r.outro?` · ${r.outro} em outro mercado`:""}${r.total?` · estimativa ${F(r.total)}`:""}
     <div class="row" style="margin-top:8px"><button class="btn danger" onclick="CP.excluirSelecionadas()">🗑 Excluir selecionadas</button><button class="btn" onclick="CP.ui.sel={};CP.render()">Limpar seleção</button></div></div>`:""}
   ${dias.map(dia).join("")||`<div class="card"><p class="note">Nenhuma lista em ${lblMes(ui.lm)} com este filtro.</p></div>`}`;}
+function juntas(cs,um){const g=new Map();cs.forEach(c=>{const k=c.listaId?c.listaId+"|"+c.data:c.id;if(!g.has(k))g.set(k,[]);g.get(k).push(c);});
+  return[...g.values()].map(l=>l.length<2?um(l[0]):`<div class="card cp-juntas"><div class="flexbet"><b>🧾 ${dataBR(l[0].data)} · ${l.length} notas da mesma lista</b><b>${F(l.reduce((s,c)=>s+CP.totalCompra(c),0))}</b></div>${l.map(um).join("")}</div>`).join("");}
 function telaHistorico(){const meses=CP.mesesComCompras();const atual=CP.ymAtual();
   if(!ui.mes)ui.mes=meses.includes(atual)?atual:(meses[meses.length-1]||atual);
   const op=[...new Set(meses.concat([atual,ui.mes]))].sort().reverse();
@@ -7512,11 +7569,11 @@ function telaHistorico(){const meses=CP.mesesComCompras();const atual=CP.ymAtual
   return `<div class="card"><div class="flexbet"><select onchange="CP.ui.mes=this.value;CP.render()">${op.map(m=>`<option value="${m}" ${m===ui.mes?"selected":""}>${lblMes(m)}</option>`).join("")}</select>
       <span class="note" style="margin:0">${r.n} compra(s) · total <b>${F(r.total)}</b>${r.extras?` · a mais ${F(r.extras)}`:""}</span></div>
     <div style="margin-top:8px">${cardVA(ui.mes)}</div></div>
-  ${cs.map(c=>{const ex=(c.itens||[]).filter(x=>x.extra);return `<details class="card cp-compra"><summary><div class="flexbet"><span><b>${dataBR(c.data)}</b> · ${esc(CP.nomeMercado(c.mercadoId))}</span><span><b>${F(CP.totalCompra(c))}</b> <span class="pill">${esc(PAG[c.pagamento]||c.pagamento||"")}</span></span></div>
+  ${juntas(cs,c=>{const ex=(c.itens||[]).filter(x=>x.extra);return `<details class="card cp-compra"><summary><div class="flexbet"><span><b>${dataBR(c.data)}</b> · ${esc(CP.nomeMercado(c.mercadoId))}</span><span><b>${F(CP.totalCompra(c))}</b> <span class="pill">${esc(PAG[c.pagamento]||c.pagamento||"")}</span></span></div>
       <div class="note" style="margin:0">${(c.itens||[]).length} itens${ex.length?` · ${ex.length} a mais (${F(ex.reduce((s,x)=>s+(+x.vTotal||0),0))})`:""}${c.quem?" · por "+esc(c.quem):""}${c.origem==="nfce"?" · nota fiscal":""}</div></summary>
     <table style="margin-top:6px"><tr><th>Item</th><th class="n">Qtd</th><th class="n">Unit.</th><th class="n">Total</th></tr>${(c.itens||[]).map(x=>`<tr><td>${esc(x.desc)}${x.extra?' <span class="pill rose">a mais</span>':""}</td><td class="n">${esc(fmtQtd(x.qtd))}</td><td class="n">${F(x.vUnit)}</td><td class="n">${F(x.vTotal)}</td></tr>`).join("")}</table>
     ${c.desconto?`<p class="note">Descontos: ${F(c.desconto)}</p>`:""}${c.pagamento==="misto"?`<p class="note">VA: ${F(c.valorVA)} · outro: ${F(CP.totalCompra(c)-c.valorVA)}</p>`:""}
-    <div class="row" style="margin-top:8px"><button class="btn primary" onclick="CP.repetir('compra','${A(c.id)}')">🔁 Repetir esta compra</button><button class="btn danger" onclick="CP.apagarCompra('${A(c.id)}')">apagar esta compra</button></div></details>`;}).join("")||`<div class="card"><p class="note">Nenhuma compra registrada em ${lblMes(ui.mes)}.</p></div>`}
+    <div class="row" style="margin-top:8px"><button class="btn primary" onclick="CP.repetir('compra','${A(c.id)}')">🔁 Repetir esta compra</button><button class="btn danger" onclick="CP.apagarCompra('${A(c.id)}')">apagar esta compra</button></div></details>`;})||`<div class="card"><p class="note">Nenhuma compra registrada em ${lblMes(ui.mes)}.</p></div>`}
   ${fechadas.length?`<div class="card"><h3>Listas anteriores</h3>${fechadas.map(l=>{const its=CP.itensDa(l.id);const f=its.filter(i=>i.estado==="faltou").length,o=its.filter(i=>i.estado==="outroMercado").length;
     return `<div class="flexbet cp-lin"><span>${esc(l.nome)} <span class="note" style="margin:0">${dataBR(l.fechada||l.criada)}</span></span><span class="note" style="margin:0">${l.arquivada&&!its.length?"arquivada (itens apagados)":its.length+" itens"}${f?` · ${f} faltaram`:""}${o?` · ${o} em outro mercado`:""} ${its.length?`<a href="#" onclick="CP.repetir('lista','${A(l.id)}');return false">repetir</a> · `:""}<a href="#" onclick="CP.reabrirLista('${A(l.id)}');return false">reabrir</a></span></div>`;}).join("")}</div>`:""}`;}
 CP.apagarCompra=function(id){if(!confirm("Apagar esta compra do histórico?"))return;CP.apagar("compras",id);CP.precisaAnos=true;CP.gravar();CP.render();};
