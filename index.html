@@ -4768,7 +4768,7 @@ const FB_DOC="casas/principal";
 // Versão do app/formato. Vai no documento da nuvem e as REGRAS do Firestore exigem v >= esta versão
 // para gravar: apps antigos (ainda abertos em algum aparelho) não conseguem mais sobrescrever os
 // dados. Se a nuvem tiver uma versão MAIOR que a deste app, ele para de gravar e pede para recarregar.
-const APP_VERSAO_TXT="2026.12.31-1";
+const APP_VERSAO_TXT="2026.12.31-2";
 // número inteiro da versão, tirado do texto: "2026.10.02-9" → 2026100209 (sobe a cada publicação)
 const APP_VERSAO=(t=>{const m=t.match(/^(\d{4})\.(\d{2})\.(\d{2})-(\d+)$/);return m?+(m[1]+m[2]+m[3]+m[4].padStart(2,"0")):0;})(APP_VERSAO_TXT);
 marcarVersaoLocal();
@@ -6686,6 +6686,11 @@ CP.escolhaPadrao=it=>it.estado==="pego"?"pego":it.estado==="outroMercado"?"outro
 // rc.anteriores = as notas já lidas. Na conferência elas são SOMADAS; ao salvar, entram todas ou nenhuma.
 CP.juntarNotas=function(rc){const ant=rc&&rc.anteriores;if(!ant||!ant.length)return rc;const todas=ant.concat(rc);
   return Object.assign({},rc,{anteriores:null,varias:todas.length,linhas:[].concat(...todas.map(d=>d.linhas)),total:CP.r2(todas.reduce((s,d)=>s+CP.analisar(d).total,0)),desconto:CP.r2(todas.reduce((s,d)=>s+(+d.desconto||0),0))});};
+// o que a pessoa disse ter pago FORA do vale manda: o resto da compra (todas as notas juntas) saiu do vale
+CP.comDinheiro=function(rc){if(!rc||rc.dinheiro==null)return rc;let falta=Math.max(0,+rc.dinheiro||0);
+  const por=d=>{if(!d.linhas)return Object.assign({},d);const t=CP.analisar(d).total,din=CP.r2(Math.min(falta,t)),va=CP.r2(t-din);falta=CP.r2(falta-din);
+    return Object.assign({},d,{pagamento:din<=0?"va":va<=0?"dinheiro":"misto",valorVA:va,pagamentoConfirmado:true,valeRespondido:true});};
+  const ant=(rc.anteriores||[]).map(por);return Object.assign(por(rc),{anteriores:ant.length?ant:null});};
 CP.salvarNotas=function(rc){const ant=rc.anteriores||[];if(!ant.length){const r=CP.salvarCompra(rc);return Object.assign(r,{compras:[r.compra]});}
   const todas=ant.concat(rc),chaves=todas.map(d=>d.chave).filter(Boolean); // confere tudo ANTES de gravar a primeira
   if(todas.some(d=>CP.pagamentoPendente(d)))throw new Error("Diga como cada nota foi paga antes de salvar.");
@@ -7251,7 +7256,7 @@ CP.euPego=function(sec){const eu=CP.eu().nome;CP.itensDa(ui.lista).filter(i=>(i.
 CP.finalizar=function(){if(rasc&&rasc.anteriores&&rasc.anteriores.length&&rasc.listaId===ui.lista){ui.aba="conferir";CP.render();return;} // notas já lidas não se perdem
   cupom={fotos:[],lendo:false,erro:"",vez:cupom.vez+1};rasc={etapa:"fonte",listaId:ui.lista};gravarRasc();ui.aba="conferir";CP.render();};
 function telaConferir(){
-  if(rasc.etapa==="fonte")return `<div id="cpNotasBox">${notasHtml(rasc)}</div><div class="card"><h3>🧾 ${rasc.anteriores&&rasc.anteriores.length?"Nota "+(rasc.anteriores.length+1):"Finalizar compra"}</h3><p class="note" style="margin-top:0">Escaneie o QR code do cupom: o app traz os itens e preços, confere com a lista e mostra o que veio a mais e o que faltou.${rasc.anteriores?"":" Tem mais de uma nota? Leia uma de cada vez: depois da primeira aparece o botão para a próxima."}</p>
+  if(rasc.etapa==="fonte")return `<div id="cpNotasBox">${notasHtml(rasc)}</div>${comoPagouHtml(rasc)}<div class="card"><h3>🧾 ${rasc.anteriores&&rasc.anteriores.length?"Nota "+(rasc.anteriores.length+1):"Finalizar compra"}</h3><p class="note" style="margin-top:0">Escaneie o QR code do cupom: o app traz os itens e preços, confere com a lista e mostra o que veio a mais e o que faltou.${rasc.anteriores?"":" Tem mais de uma nota? Leia uma de cada vez: depois da primeira aparece o botão para a próxima."}</p>
     <div class="cp-fontes"><button class="btn primary" onclick="CP.abrirCamera()">📷 Escanear QR da nota</button>
       <label class="btn">🖼️ Foto do QR<input type="file" accept="image/*" capture="environment" style="display:none" onchange="CP.fotoQR(this)"></label>
       <button class="btn" onclick="CP.fecharCamera();CP.ui.colar=!CP.ui.colar;CP.render()">🔗 Colar link ou texto da nota</button>
@@ -7269,7 +7274,7 @@ function telaConferir(){
   const mid=rc.mercadoId||(rc.mercado&&rc.mercado.cnpj?CP.idMercadoCnpj(rc.mercado.cnpj):"");
   const novoMerc=rc.mercado&&rc.mercado.cnpj&&!CP.por("mercados",mid);
   const opItem=sel=>`<option value="">➕ a mais (não estava na lista)</option>`+its.map(i=>`<option value="${esc(i.id)}" ${i.id===sel?"selected":""}>${esc(i.nome)} (${esc(fmtQtd(i.qtd))} ${esc(i.un||"un")})</option>`).join("");
-  return `<div id="cpNotasBox">${notasHtml(rc)}</div><div class="card"><div class="flexbet"><h3 style="margin:0">🧾 Conferir ${nAnt?"a nota "+(nAnt+1):"compra"}</h3><span class="pill">${rc.origem==="nfce"?"nota fiscal":"sem nota"}</span></div>
+  return `${jaSalvasHtml(rc)}<div id="cpNotasBox">${notasHtml(rc)}</div>${comoPagouHtml(rc)}<div class="card"><div class="flexbet"><h3 style="margin:0">🧾 Conferir ${nAnt?"a nota "+(nAnt+1):"compra"}</h3><span class="pill">${rc.origem==="nfce"?"nota fiscal":"sem nota"}</span></div>
     <div class="row" style="margin-top:8px">
       <label class="note" style="margin:0">Mercado <select onchange="CP.rcMercadoSel(this.value)">${novoMerc?`<option value="" selected>${esc(rc.mercado.nome||"novo")} · CNPJ ${esc(CP.fmtCnpj(rc.mercado.cnpj))} (novo)</option>`:`<option value="">— escolha —</option>`}
         ${mercados.map(m=>`<option value="${esc(m.id)}" ${m.id===mid&&!novoMerc?"selected":""}>${esc(m.apelido||m.nome)}</option>`).join("")}</select></label>
@@ -7315,10 +7320,10 @@ function telaConferir(){
   <div class="card"><h3>Resumo${nAnt?" da nota "+(nAnt+1):""}</h3>
     <table><tbody id="cpResA">${resumoA(an)}</tbody>
       <tbody><tr><td>Total pago</td><td class="n">${rc.origem==="nfce"&&rc.total?`<b>${F(an.total)}</b>`:`<input id="cpTotalIn" type="text" inputmode="decimal" data-cpnum="2" value="${rc.total>0?esc(CP.fmtNum(rc.total,2)):""}" aria-label="total pago" placeholder="${esc(CP.fmtNum(an.soma,2))}" oninput="CP.rcDigCampo('total',this.value)">`}</td></tr></tbody>
-      <tbody id="cpResB">${resumoB(rc,an)}</tbody></table>
-    <div class="row" style="margin-top:10px"><label class="note" style="margin:0">Pagamento <select aria-label="forma de pagamento" onchange="CP.rcPagamento(this.value)">${Object.entries(PAG).map(([k,n])=>`<option value="${k}" ${k===rc.pagamento?"selected":""}>${n}</option>`).join("")}</select></label>
+      <tbody id="cpResB">${resumoB(CP.comDinheiro(rc),an)}</tbody></table>
+    <div class="row" id="cpPagSel" style="margin-top:10px" ${rc.dinheiro!=null?"hidden":""}><label class="note" style="margin:0">Pagamento <select aria-label="forma de pagamento" onchange="CP.rcPagamento(this.value)">${Object.entries(PAG).map(([k,n])=>`<option value="${k}" ${k===rc.pagamento?"selected":""}>${n}</option>`).join("")}</select></label>
       ${rc.pagamento==="misto"?`<label class="note" style="margin:0">pago com VA <input type="text" inputmode="decimal" data-cpnum="2" value="${rc.valorVA>0?esc(CP.fmtNum(rc.valorVA,2)):""}" aria-label="valor pago com VA" oninput="CP.rcDigCampo('valorVA',this.value)"></label>`:""}</div>
-    ${vaNumCartoes(rc)}<div style="margin-top:8px" id="cpResVA">${cardVR(vaTotal(rc,an),rc.cartaoId,rc.data)}</div>${saldoValeHtml(rc,vaTotal(rc,an))}
+    ${vaNumCartoes(rc)}
     ${rc.listaId?`<div id="cpMaisNota" style="margin-top:12px"><b>🧾 Tem mais de uma nota desta compra?</b><button class="btn" style="width:100%;margin-top:6px" onclick="CP.maisNota()">➕ Sim, ler a próxima nota</button></div>`:""}
     <div class="row" style="margin-top:12px"><button class="btn primary" style="flex:1" onclick="CP.confirmarCompra()">✔ Salvar ${nAnt?"as "+(nAnt+1)+" notas":"compra"}</button><button class="btn" onclick="CP.cancelarConf()">${nAnt?"tirar esta nota":"cancelar"}</button></div></div>`;}
 // ---------- foto do cupom (Gemini): para quando o QR não lê ou a Sefaz não entrega os itens ----------
@@ -7348,7 +7353,7 @@ function somaCupomHtml(rc){const soma=CP.r2(rc.linhas.reduce((s,l)=>s+(+l.vTotal
   const dif=CP.r2(soma-total),ok=Math.abs(dif)<=.05;
   return`<div class="cp-veredito ${ok?"teal":"rose"}" role="status">${ok?"✅ A soma dos itens bate com o total do cupom ("+F(total)+").":"⚠ Os itens somam "+F(soma)+" e o cupom cobra "+F(total)+" (diferença "+F(Math.abs(dif))+"). Confira as linhas ou veja se faltou alguma."}</div>`;}
 // cartão de vale aparece na nota como "débito": perguntar, nunca presumir
-function valeHtml(rc){if(rc.origem!=="nfce"||rc.valeRespondido||rc.pagamento==="va"||rc.pagamento==="misto"||CP.pagamentoPendente(rc))return"";
+function valeHtml(rc){if(rc.origem!=="nfce"||rc.valeRespondido||rc.dinheiro!=null||rc.pagamento==="va"||rc.pagamento==="misto"||CP.pagamentoPendente(rc))return"";
   const ps=(rc.pagamentos||[]).filter(p=>p.tipo==="debito"||p.tipo==="credito");if(!ps.length)return"";
   const v=CP.r2(ps.reduce((s,p)=>s+(+p.valor||0),0)),resto=(rc.pagamentos||[]).filter(p=>!ps.includes(p));if(!(v>0))return"";
   return`<div class="card" id="cpVale" style="border-color:var(--amber);margin:8px 0 0"><b>💳 Foi no cartão de vale (VR/VA)?</b><p class="note" style="margin:4px 0">A nota diz ${ps[0].tipo==="debito"?"débito":"crédito"} de <b>${F(v)}</b>${resto.length?" (mais "+resto.map(p=>esc(PAG[p.tipo]||p.rotulo||"outra forma").toLowerCase()+" "+F(p.valor)).join(", ")+")":""}. O cartão de vale costuma sair assim.</p>
@@ -7385,8 +7390,7 @@ function resumoA(an){return `<tr><td>Soma dos itens</td><td class="n">${F(an.som
 function resumoB(rc,an){const sp=rc.origem!=="nfce"?semPreco(rc):0,sg=v=>(v>0?"+":v<0?"−":"")+F(Math.abs(v));
   return `${sp?`<tr><td colspan="2" class="rose"><b>⚠ ${sp} ${sp===1?"item sem preço":"itens sem preço"}</b> (vai entrar como R$ 0,00)</td></tr>`:""}
       ${Math.abs(an.difSoma)>=.01?`<tr><td>${an.difSoma<0?"Descontos":"Diferença"}</td><td class="n ${an.difSoma<0?"teal":"rose"}">${F(an.difSoma)}</td></tr>`:""}
-      ${an.extras.length?`<tr><td>A mais (${an.extras.length} item(ns) fora da lista)</td><td class="n rose">${F(an.somaExtras)}</td></tr>`:""}
-      ${rc.pagamento==="misto"&&+rc.valorVA>0?`<tr><td>Do vale (VR/VA)</td><td class="n">${F(Math.min(+rc.valorVA,an.total))}</td></tr><tr><td>Do seu bolso (não desconta do vale)</td><td class="n">${F(Math.max(0,CP.r2(an.total-(+rc.valorVA))))}</td></tr>`:""}`;}
+      ${an.extras.length?`<tr><td>A mais (${an.extras.length} item(ns) fora da lista)</td><td class="n rose">${F(an.somaExtras)}</td></tr>`:""}`;}
 // UM cartão só: quanto passou nos itens da lista que vieram (previsto × cobrado) e a conta que fecha no total da nota
 function passouHtml(rc,an){if(!rc.listaId)return"";const l=CP.por("listas",rc.listaId),v=l&&l.vou;
   const casados=rc.linhas.filter(x=>x.itemId).length,com=casados-an.semPrevN,nao=an.naoAchados.length;
@@ -7414,9 +7418,10 @@ let tRasc=null;
 function gravarRascLogo(){clearTimeout(tRasc);tRasc=setTimeout(gravarRasc,300);}
 function atualizarTotais(){if(!rasc||rasc.etapa==="fonte")return;
   rasc.linhas.forEach((l,k)=>{const e=$("cpLT"+k);if(e)e.textContent=F(l.vTotal);});
-  const an=CP.analisar(rasc);const ta=$("cpResA"),tb=$("cpResB"),ti=$("cpTotalIn");if(ta)ta.innerHTML=resumoA(an);if(tb)tb.innerHTML=resumoB(rasc,an);const junto=CP.juntarNotas(rasc);const tp=$("cpPassou");if(tp)tp.innerHTML=passouHtml(junto,junto===rasc?an:CP.analisar(junto));
+  const an=CP.analisar(rasc);const ta=$("cpResA"),tb=$("cpResB"),ti=$("cpTotalIn");if(ta)ta.innerHTML=resumoA(an);if(tb)tb.innerHTML=resumoB(CP.comDinheiro(rasc),an);
+  const pr=$("cpPagouRes");if(pr)pr.innerHTML=pagouResHtml(rasc);const vq=$("cpVale");if(vq)vq.hidden=rasc.dinheiro!=null;const ps=$("cpPagSel");if(ps)ps.hidden=rasc.dinheiro!=null;const junto=CP.juntarNotas(rasc);const tp=$("cpPassou");if(tp)tp.innerHTML=passouHtml(junto,junto===rasc?an:CP.analisar(junto));
   const nb=$("cpNotasBox");if(nb&&rasc.anteriores)nb.innerHTML=notasHtml(rasc);if(ti&&ti.placeholder!==undefined)ti.placeholder=CP.fmtNum(an.soma,2);
-  const v=$("cpResVA");if(v){v.innerHTML=cardVR(vaTotal(rasc,an),rasc.cartaoId,rasc.data);}
+  
   const sc=$("cpSomaCupom");if(sc)sc.innerHTML=somaCupomHtml(rasc);
   const cx=$("cpCaixa");if(cx)cx.innerHTML=caixaHtml(rasc);}
 CP.rcDig=function(i,k,txt,el){const l=rasc&&rasc.linhas[i];if(!l)return;l[k]=CP.numBR(txt);if(el&&el.classList&&k==="vUnit"){el.classList.toggle("sem-preco",!(+l.vUnit>0));if(+l.vUnit>0)el.removeAttribute("aria-invalid");else el.setAttribute("aria-invalid","true");}l.vTotal=CP.r2((+l.qtd||0)*(+l.vUnit||0));gravarRascLogo();atualizarTotais();};
@@ -7438,7 +7443,7 @@ CP.novoMercadoConf=function(){const n=prompt("Nome do mercado:");if(!n)return;co
 CP.cancelarConf=function(){const ant=(rasc&&rasc.anteriores)||[];
   if(rasc&&rasc.etapa!=="fonte"&&!confirm(ant.length?"Tirar só esta nota? "+(ant.length===1?"A anterior continua.":"As anteriores continuam."):"Descartar esta conferência?"))return;
   CP.fecharCamera();cupom={fotos:[],lendo:false,erro:"",vez:cupom.vez+1};ui.colar=false;
-  if(ant.length){const v=ant[ant.length-1];v.anteriores=ant.slice(0,-1);rasc=v;gravarRasc();CP.render();return;}
+  if(ant.length){const v=ant[ant.length-1];v.anteriores=ant.slice(0,-1);rasc=herda(v,rasc);gravarRasc();CP.render();return;}
   rasc=null;gravarRasc();ui.aba="lista";CP.render();};
 CP.semNota=function(){const lid=rasc&&rasc.listaId;porRasc(CP.rascunhoManual(lid));gravarRasc();CP.render();};
 // ---------- várias notas na mesma compra ----------
@@ -7448,30 +7453,54 @@ function porRasc(novo){const ant=(rasc&&rasc.anteriores)||[];
   if(ant.length){if(novo.chave&&(ant.some(d=>d.chave===novo.chave)||CP.comprasVivas().some(c=>c.chave===novo.chave))){toast("⚠️ Essa nota já entrou. Leia a outra.");return false;}
     if(novo.origem==="manual"){const u=usados();novo.linhas=novo.linhas.filter(l=>!u.includes(l.itemId));}
     novo.anteriores=ant;}
-  rasc=novo;return true;}
+  rasc=herda(novo,rasc);return true;}
+const herda=(novo,de)=>{if(de&&de.dinheiro!==undefined)novo.dinheiro=de.dinheiro;return novo;}; // "quanto pagou em dinheiro" é da compra toda
 const nomeDaNota=d=>d.mercadoApelido||(d.mercadoId&&CP.nomeMercado(d.mercadoId))||(d.mercado&&(d.mercado.cnpj||d.mercado.nome)&&CP.nomeSugerido(d.mercado))||"mercado não informado";
-const vaTotal=(rc,an)=>CP.r2(((rc&&rc.anteriores)||[]).reduce((s,d)=>s+vaDe(d,CP.analisar(d)),0)+vaDe(rc,an));
 function notaTxt(d){const an=CP.analisar(d),va=vaDe(d,an),n=d.linhas.length;return`${esc(nomeDaNota(d))} · <b>${F(an.total)}</b> · ${n} ${n===1?"item":"itens"}${va>0?" · no vale "+F(va):""}`;}
-function notasHtml(rc){const ant=rc.anteriores||[];if(!ant.length)return"";const n=ant.length+1;
+function notasHtml(rc){if(!(rc.anteriores||[]).length)return"";const x=CP.comDinheiro(rc),ant=x.anteriores,n=ant.length+1;
   return`<div class="card" id="cpNotas"><b>🧾 ${n} notas nesta compra</b>
     ${ant.map((d,k)=>`<div class="cp-linha"><div>Nota ${k+1}: ${notaTxt(d)}</div><div class="row"><button class="btn cp-mini" onclick="CP.reverNota(${k})">rever</button><button class="btn cp-mini" onclick="CP.tirarNota(${k})">tirar</button></div></div>`).join("")}
-    ${rc.etapa==="fonte"?`<p class="note" style="margin:6px 0 0">✅ Guardada. Agora leia a nota ${n}.</p>`:`<p class="note" style="margin:6px 0 0">Nota ${n} (aberta abaixo): ${notaTxt(rc)}</p><p style="margin:6px 0 0"><b>Total das ${n} notas: ${F(CP.juntarNotas(rc).total)}</b></p>`}</div>`;}
+    ${rc.etapa==="fonte"?`<p class="note" style="margin:6px 0 0">✅ Guardada. Agora leia a nota ${n}.</p>`:`<p class="note" style="margin:6px 0 0">Nota ${n} (aberta abaixo): ${notaTxt(x)}</p><p style="margin:6px 0 0"><b>Total das ${n} notas: ${F(CP.juntarNotas(rc).total)}</b></p>`}</div>`;}
 CP.maisNota=function(){if(!rasc||rasc.etapa==="fonte")return;
   {const nm=$("cpMercNome");if(nm&&!nm.disabled)rasc.mercadoApelido=String(nm.value||"").trim();}
   if(CP.pagamentoPendente(rasc)||valeHtml(rasc)){toast("👆 Primeiro responda, no alto da tela, como esta nota foi paga.");if(window.scrollTo)window.scrollTo(0,0);return;}
   if(!rasc.linhas.length&&!(+rasc.total>0)){toast("Esta nota ainda está vazia.");return;}
   {const sp=rasc.origem!=="nfce"?semPreco(rasc):0;if(sp&&!confirm(sp+(sp===1?" item está":" itens estão")+" sem preço (entra como R$ 0,00). Ler a próxima mesmo assim?"))return;}
   clearTimeout(tRasc);tRasc=null;
-  const atual=Object.assign({},rasc),ant=(atual.anteriores||[]).concat(atual);delete atual.anteriores;delete atual.saldoDepois;
-  cupom={fotos:[],lendo:false,erro:"",vez:cupom.vez+1};ui.colar=false;rasc={etapa:"fonte",listaId:atual.listaId,anteriores:ant};gravarRasc();CP.render();if(window.scrollTo)window.scrollTo(0,0);};
+  const atual=Object.assign({},rasc),ant=(atual.anteriores||[]).concat(atual);delete atual.anteriores;
+  cupom={fotos:[],lendo:false,erro:"",vez:cupom.vez+1};ui.colar=false;rasc=herda({etapa:"fonte",listaId:atual.listaId,anteriores:ant},atual);gravarRasc();CP.render();if(window.scrollTo)window.scrollTo(0,0);};
 CP.reverNota=function(k){const ant=((rasc&&rasc.anteriores)||[]).slice(),v=ant.splice(k,1)[0];if(!v)return;
   const atual=Object.assign({},rasc);delete atual.anteriores;if(atual.etapa!=="fonte")ant.push(atual);
-  v.anteriores=ant;rasc=v;gravarRasc();CP.render();if(window.scrollTo)window.scrollTo(0,0);};
+  v.anteriores=ant;rasc=herda(v,atual);gravarRasc();CP.render();if(window.scrollTo)window.scrollTo(0,0);};
 CP.tirarNota=function(k){const ant=((rasc&&rasc.anteriores)||[]).slice();if(!ant[k]||!confirm("Tirar esta nota da compra?"))return;ant.splice(k,1);rasc.anteriores=ant;gravarRasc();CP.render();};
-// o cartão de vale pode ter sobra ou recarga que o app não sabe: a pessoa diz quanto ficou
-function saldoValeHtml(rc,va){if(!(va>0)||(typeof PAPEL!=="undefined"&&PAPEL.trancado()))return"";
-  return`<label class="note" style="display:block;margin:0 0 4px">Quanto ficou no cartão depois desta compra? <input id="cpSaldoDepois" type="text" inputmode="decimal" data-cpnum="2" value="${rc.saldoDepois!=null?esc(CP.fmtNum(rc.saldoDepois,2)):""}" placeholder="opcional" style="width:100%" oninput="CP.rcSaldo(this.value)"></label><p class="note" style="margin:0 0 8px">Se o saldo acima estiver errado (sobra de antes ou recarga), digite o que está no cartão. O app passa a usar esse valor.</p>`;}
-CP.rcSaldo=function(t){if(!rasc)return;rasc.saldoDepois=/\d/.test(String(t))?CP.numBR(t):null;gravarRascLogo();};
+// as duas primeiras perguntas da compra: quanto o vale carregou e quanto foi pago por fora
+const cartaoDe=rc=>{try{return CP.saldoCartao(rc.cartaoId||CP.cartoesVR()[0].id,rc.data||CP.hoje());}catch(e){return null;}};
+const soAdmin=()=>typeof PAPEL!=="undefined"&&PAPEL.trancado();
+function comoPagouHtml(rc){if(rc.etapa!=="fonte"&&jaSalvasHtml(rc))return"";const s=cartaoDe(rc),carga=s&&!soAdmin();
+  const campo=(id,rot,v,ev,ph)=>`<label class="note" style="display:block;margin:6px 0 0">${rot}<input id="${id}" type="text" inputmode="decimal" data-cpnum="2" value="${v!=null?esc(CP.fmtNum(v,2)):""}" placeholder="${ph}" style="width:100%;margin-top:6px" ${ev}></label>`;
+  return`<div class="card" id="cpPagou"><b>💳 Vale e dinheiro</b>
+    ${carga?campo("cpCarga","1. Quanto o vale carregou em "+dmBR(s.ciclo.inicio)+"?",s.original,'onchange="CP.rcCarga(this.value)"',"ex.: 1.300,00"):""}
+    ${campo("cpDinheiro",(carga?"2. ":"")+"Pagou algo em dinheiro, pix ou outro cartão? Quanto?",rc.dinheiro,'oninput="CP.rcDinheiro(this.value)"',"0,00 se foi tudo no vale")}
+    <div id="cpPagouRes">${pagouResHtml(rc)}</div></div>`;}
+function pagouResHtml(rc){if(rc.etapa==="fonte"||(rc.dinheiro==null&&valeHtml(rc)))return""; // falta responder se o cartão era o vale
+  const x=CP.comDinheiro(rc),todas=(x.anteriores||[]).concat(x),s=cartaoDe(rc);
+  const tot=CP.r2(todas.reduce((a,d)=>a+CP.analisar(d).total,0)),va=vaTotal(rc);if(!(tot>0))return"";
+  const informado=!!s&&!s.semAjuste,jaNele=informado&&(rc.data||CP.hoje())<=s.em; // saldo informado depois da compra já a inclui
+  const sobra=s&&s.saldo!=null?CP.r2(s.saldo-(jaNele?0:va)):null;
+  const l=(t,v,c)=>`<tr><td>${t}</td><td class="n ${c||""}">${v}</td></tr>`;
+  return`<table style="margin-top:8px">${l("Total da compra",F(tot))}${l("Fora do vale",F(Math.max(0,CP.r2(tot-va))))}${l("<b>Sai do vale</b>","<b>"+F(va)+"</b>")}${sobra!=null?l("<b>Sobra no vale</b>"+(informado?" (saldo que você informou)":""),"<b>"+F(sobra)+"</b>",sobra>=0?"teal":"rose"):""}</table>`;}
+function vaTotal(rc){const x=CP.comDinheiro(rc);return CP.r2((x.anteriores||[]).concat(x).reduce((a,d)=>a+vaDe(d,CP.analisar(d)),0));}
+CP.rcCarga=function(t){if(!rasc||soAdmin()||!/\d/.test(String(t)))return;
+  try{CP.definirOriginalCiclo(rasc.cartaoId||CP.cartoesVR()[0].id,rasc.data||CP.hoje(),t);CP.gravar();}catch(e){alert(e.message);return;}atualizarTotais();};
+CP.rcDinheiro=function(t){if(!rasc)return;rasc.dinheiro=/\d/.test(String(t))?CP.numBR(t):null;gravarRascLogo();atualizarTotais();};
+// já há notas salvas nesta lista e esta tela é "sem nota": quase sempre é sobra de itens marcados
+function jaSalvasHtml(rc){if(rc.origem==="nfce"||rc.chaveLida||rc.chave||(rc.anteriores||[]).length||!rc.listaId)return"";
+  const cs=CP.comprasVivas().filter(c=>c.listaId===rc.listaId);if(!cs.length)return"";
+  return`<div class="card" id="cpJaSalvas" role="status" style="border-color:var(--amber)"><b>✅ Esta lista já tem ${cs.length===1?"1 compra salva":cs.length+" compras salvas"} (${F(cs.reduce((a,c)=>a+CP.totalCompra(c),0))})</b>
+    <p class="note">Aqui embaixo está uma compra <b>sem nota</b>, com o que continuou marcado. Se não falta nenhuma nota, feche a lista: salvar de novo desconta do vale outra vez.</p>
+    <button class="btn primary" style="width:100%" onclick="CP.fecharSemSalvar()">✔ Fechar a lista sem salvar nada</button></div>`;}
+CP.fecharSemSalvar=function(){const l=rasc&&rasc.listaId&&CP.por("listas",rasc.listaId);if(!l||!confirm("Fechar a lista “"+l.nome+"” sem salvar esta tela? As compras já salvas continuam."))return;
+  l.status="fechada";l.fechada=CP.hoje();CP.salvarReg("listas",l);CP.gravar();rasc=null;gravarRasc();ui.lista=null;ui.aba="historico";CP.render();toast("✔ Lista fechada.");};
 CP.confirmarCompra=function(){if(!rasc)return;
   clearTimeout(tRasc);tRasc=null;
   {const nm=$("cpMercNome");if(nm&&!nm.disabled)rasc.mercadoApelido=String(nm.value||"").trim();}
@@ -7483,8 +7512,7 @@ CP.confirmarCompra=function(){if(!rasc)return;
   if(!rasc.linhas.length&&!(+rasc.total>0)){alert("Adicione pelo menos um item ou o total pago.");return;}
   {const sp=rasc.origem!=="nfce"?semPreco(rasc):0;if(sp&&!confirm(sp+(sp===1?" item está":" itens estão")+" sem preço (entra como R$ 0,00 e atrapalha as comparações). Salvar mesmo assim?"))return;}
   if(!rasc.mercadoId&&!(rasc.mercado&&(rasc.mercado.cnpj||rasc.mercado.nome))&&!confirm("Salvar sem dizer o mercado? (o histórico por mercado fica sem esta compra)"))return;
-  try{const saldo=rasc.saldoDepois,cartao=rasc.cartaoId,quando=rasc.data;const r=CP.salvarNotas(rasc);
-    if(saldo!=null)try{CP.ajustarSaldoCartao(cartao||CP.cartoesVR()[0].id,quando,{saldoAgora:saldo,usouTudo:saldo===0});CP.gravar();}catch(e){alert("A compra foi salva, mas o saldo do cartão não: "+e.message);}
+  try{const quando=rasc.data;const r=CP.salvarNotas(CP.comDinheiro(rasc));
     const ym=CP.ymDe(r.compra.data),vale=CP.resumoCartoes(quando).filter(s=>s.saldo!=null),extras=[].concat(...r.compras.map(c=>c.itens.filter(x=>x.extra)));
     rasc=null;gravarRasc();ui.colar=false;ui.aba="historico";ui.mes=ym;CP.render();
     const mais=[r.ficam?`${r.ficam} sem pegar`:"",r.aguardandoNota?`${r.aguardandoNota} pego(s) esperando nota`:""].filter(Boolean).join(" e ");
