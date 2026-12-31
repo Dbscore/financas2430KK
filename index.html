@@ -4768,7 +4768,7 @@ const FB_DOC="casas/principal";
 // Versão do app/formato. Vai no documento da nuvem e as REGRAS do Firestore exigem v >= esta versão
 // para gravar: apps antigos (ainda abertos em algum aparelho) não conseguem mais sobrescrever os
 // dados. Se a nuvem tiver uma versão MAIOR que a deste app, ele para de gravar e pede para recarregar.
-const APP_VERSAO_TXT="2026.12.31-2";
+const APP_VERSAO_TXT="2026.12.31-3";
 // número inteiro da versão, tirado do texto: "2026.10.02-9" → 2026100209 (sobe a cada publicação)
 const APP_VERSAO=(t=>{const m=t.match(/^(\d{4})\.(\d{2})\.(\d{2})-(\d+)$/);return m?+(m[1]+m[2]+m[3]+m[4].padStart(2,"0")):0;})(APP_VERSAO_TXT);
 marcarVersaoLocal();
@@ -6062,6 +6062,11 @@ CP.saldoCartao=function(cartaoId,ref){const c=CP.cartaoVR(cartaoId),ci=CP.cicloV
   if(o.saldo!=null&&o.saldo<0)avisos.push("As compras passam do saldo do cartão em "+dinheiro(-o.saldo)+".");
   return o;};
 CP.resumoCartoes=ref=>CP.cartoesVR().map(c=>CP.saldoCartao(c.id,ref));
+// o vale vira no dia 30, não no dia 1º: Histórico e Meses somam por CICLO (senão a compra de 30/12 pesa no vale de dezembro)
+CP.valeCiclos=function(datas){const out=new Map(),prin=CP.cartoesVR()[0];
+  CP.cartoesVR().forEach(c=>(datas||[]).forEach(d=>{if(!dataOk(d))return;const ci=CP.cicloVR(d,c.diaCredito),k=ci.inicio+"|"+c.id;if(out.has(k))return;
+    const s=CP.saldoCartao(c.id,ci.inicio);if(s.nCompras||!s.semAjuste||c.id===prin.id)out.set(k,s);}));
+  return[...out.values()].sort((a,b)=>b.ciclo.inicio.localeCompare(a.ciclo.inicio));};
 
 // ---------- comparações de preço por produto/marca ----------
 // pontos de preço: uma linha de compra com produto cadastrado e preço
@@ -6959,9 +6964,22 @@ function cardVR(extra,cartaoSel,refData){let rs=[];try{rs=CP.resumoCartoes(/^\d{
 CP.ajustarCartao=function(id){const s=CP.saldoCartao(id,CP.hoje());const t=prompt("Quanto tem no cartão "+s.nome+" agora? (digite 0 se já usou tudo)",s.saldoAgora!=null?CP.fmtNum(s.saldoAgora,2):(s.saldo!=null?CP.fmtNum(s.saldo,2):""));if(t==null)return;
   if(!/^\s*R?\$?\s*\d[\d.,\s]*$/.test(t)){alert("Digite só o valor em reais (ex.: 123,45), ou 0 se já usou tudo. Nada foi alterado.");return;}
   try{CP.ajustarSaldoCartao(id,CP.hoje(),{saldoAgora:t,usouTudo:CP.numBR(t)===0});CP.gravar();CP.render();}catch(e){alert(e.message);}};
-CP.originalCartao=function(id){const s=CP.saldoCartao(id,CP.hoje());const t=prompt("Valor original creditado no cartão "+s.nome+" neste ciclo ("+s.ciclo.rotulo+"). Deixe vazio para voltar ao valor das finanças:",s.original!=null?CP.fmtNum(s.original,2):"");if(t==null)return;
+// vales usados pelas compras do mês na tela (um bloco por cartão e por ciclo 30→29)
+function valeHistorico(ym,cs){const datas=cs.map(c=>c.data);if(ym===CP.ymAtual())datas.push(CP.hoje());if(!datas.length)datas.push(ym+"-15");
+  return CP.valeCiclos(datas).map(s=>`<div class="cp-vale" data-ciclo="${A(s.ciclo.inicio)}" style="margin-bottom:10px"><div class="cp-va"><span><b>💳 ${esc(s.nome)}</b> · ${esc(s.ciclo.rotulo)}</span><span class="note" style="margin:0;text-align:right">${dmBR(s.ciclo.inicio)} a ${dmBR(s.ciclo.fim)}</span>
+      <span>carregou${s.origemOriginal==="financas"?" (das finanças)":s.origemOriginal==="cartao"?" (valor padrão)":""}</span><b>${s.original==null?"—":F(s.original)}</b>
+      <span>gasto nas compras</span><b class="rose">${F(s.gastoLista)}</b>
+      ${s.semAjuste?"":`<span>saldo informado${s.em?" em "+dmBR(s.em):""}</span><b>${F(s.saldoAgora)}</b>`}
+      <span>sobra</span><b class="${s.saldo==null?"":s.saldo>=0?"teal":"rose"}">${s.saldo==null?"—":F(s.saldo)}</b></div>
+    ${s.avisos.map(a=>`<p class="note" style="margin:2px 0">⚠ ${esc(a)}</p>`).join("")}
+    <button class="btn cp-mini" onclick="CP.originalCartao('${A(s.cartaoId)}','${A(s.ciclo.inicio)}')">✏️ quanto carregou</button></div>`).join("");}
+// vale mês a mês (30→29), para a aba Meses
+function valeMeses(){const datas=CP.comprasVivas().map(c=>c.data).concat(CP.hoje());const l=CP.valeCiclos(datas).slice(0,24);
+  return `<div class="card" id="cpValeMeses"><h3>💳 Vale, do dia do crédito até o anterior</h3><div style="overflow-x:auto"><table class="tb-cards"><tr><th>Vale</th><th>Período</th><th class="n">Carregou</th><th class="n">Gasto</th><th class="n">Sobra</th></tr>
+    ${l.map(s=>`<tr><td data-l="Vale">${esc(s.nome)} · ${lblMes(s.ciclo.ym)}</td><td data-l="Período">${dmBR(s.ciclo.inicio)} a ${dmBR(s.ciclo.fim)}</td><td class="n" data-l="Carregou">${s.original==null?"—":F(s.original)}</td><td class="n" data-l="Gasto">${F(s.gastoLista)}</td><td class="n ${s.saldo<0?"rose":""}" data-l="Sobra">${s.saldo==null?"—":F(s.saldo)}</td></tr>`).join("")}</table></div></div>`;}
+CP.originalCartao=function(id,ref){const dia=ref||CP.hoje(),s=CP.saldoCartao(id,dia);const t=prompt("Valor original creditado no cartão "+s.nome+" neste ciclo ("+s.ciclo.rotulo+"). Deixe vazio para voltar ao valor das finanças:",s.original!=null?CP.fmtNum(s.original,2):"");if(t==null)return;
   if(t.trim()&&!/^\s*R?\$?\s*\d[\d.,\s]*$/.test(t)){alert("Digite só o valor em reais (ex.: 600,00). Nada foi alterado.");return;}
-  try{CP.definirOriginalCiclo(id,CP.hoje(),t.trim()?t:null);CP.gravar();CP.render();}catch(e){alert(e.message);}};
+  try{CP.definirOriginalCiclo(id,dia,t.trim()?t:null);CP.gravar();CP.render();}catch(e){alert(e.message);}};
 CP.novoCartao=function(){const n=prompt("Nome do cartão (ex.: VR da mãe):");if(!n||!n.trim())return;let id=CP.norm(n).replace(/\s+/g,"-").slice(0,20)||"cartao"+Date.now().toString(36);const usados=new Set(CP.cartoesVR().map(c=>c.id));let k=2;const base=id;while(usados.has(id))id=base.slice(0,16)+"-"+(k++); // nome repetido não sobrescreve outro cartão
   const dia=CP.numBR(prompt("Dia do mês em que o valor cai:","30"))||30;const v=prompt("Valor que cai todo mês (deixe vazio se vem das finanças):","");
   try{CP.salvarCartaoVR({id,nome:n.trim().slice(0,30),diaCredito:Math.min(31,Math.max(1,Math.round(dia))),deFinancas:false,valorOriginal:v&&v.trim()?CP.numBR(v):null,ciclos:{}});CP.gravar();CP.render();}catch(e){alert(e.message);}};
@@ -7325,6 +7343,7 @@ function telaConferir(){
       ${rc.pagamento==="misto"?`<label class="note" style="margin:0">pago com VA <input type="text" inputmode="decimal" data-cpnum="2" value="${rc.valorVA>0?esc(CP.fmtNum(rc.valorVA,2)):""}" aria-label="valor pago com VA" oninput="CP.rcDigCampo('valorVA',this.value)"></label>`:""}</div>
     ${vaNumCartoes(rc)}
     ${rc.listaId?`<div id="cpMaisNota" style="margin-top:12px"><b>🧾 Tem mais de uma nota desta compra?</b><button class="btn" style="width:100%;margin-top:6px" onclick="CP.maisNota()">➕ Sim, ler a próxima nota</button></div>`:""}
+    <div id="cpFaltaItens">${faltaItensHtml(rc)}</div>
     <div class="row" style="margin-top:12px"><button class="btn primary" style="flex:1" onclick="CP.confirmarCompra()">✔ Salvar ${nAnt?"as "+(nAnt+1)+" notas":"compra"}</button><button class="btn" onclick="CP.cancelarConf()">${nAnt?"tirar esta nota":"cancelar"}</button></div></div>`;}
 // ---------- foto do cupom (Gemini): para quando o QR não lê ou a Sefaz não entrega os itens ----------
 let cupom={fotos:[],lendo:false,erro:"",vez:0};
@@ -7349,6 +7368,10 @@ CP.cupomLer=async function(){if(!rasc||cupom.lendo||!cupom.fotos.length)return;c
     cupom={fotos:[],lendo:false,erro:"",vez};if(porRasc(novo))gravarRasc();CP.render();}
   catch(e){if(vez!==cupom.vez)return;cupom.lendo=false;cupom.erro=(e&&e.message)||"Não consegui ler o cupom.";CP.render();}};
 // a soma dos itens lidos fecha com o total impresso? (é a conferência contra erro de leitura)
+// junto do Salvar: a nota cobra bem mais do que os itens lidos (cupom comprido lido pela metade)
+function faltaItensHtml(rc){if(rc.origem!=="nfce")return"";const soma=CP.r2(rc.linhas.reduce((s,l)=>s+(+l.vTotal||0),0)-(+rc.desconto||0)),total=+rc.total||0;
+  if(!(total-soma>Math.max(1,total*.05)))return"";
+  return`<p class="cp-veredito rose" role="alert">⚠ Só ${F(soma)} dos ${F(total)} estão nos itens (${rc.linhas.length}). Se o cupom é comprido, fotografe todas as partes e leia de novo antes de salvar. Salvando assim, o total e o vale ficam certos, mas faltam itens.</p>`;}
 function somaCupomHtml(rc){const soma=CP.r2(rc.linhas.reduce((s,l)=>s+(+l.vTotal||0),0)-(+rc.desconto||0)),total=+rc.total||0;if(!(total>0))return"";
   const dif=CP.r2(soma-total),ok=Math.abs(dif)<=.05;
   return`<div class="cp-veredito ${ok?"teal":"rose"}" role="status">${ok?"✅ A soma dos itens bate com o total do cupom ("+F(total)+").":"⚠ Os itens somam "+F(soma)+" e o cupom cobra "+F(total)+" (diferença "+F(Math.abs(dif))+"). Confira as linhas ou veja se faltou alguma."}</div>`;}
@@ -7423,6 +7446,7 @@ function atualizarTotais(){if(!rasc||rasc.etapa==="fonte")return;
   const nb=$("cpNotasBox");if(nb&&rasc.anteriores)nb.innerHTML=notasHtml(rasc);if(ti&&ti.placeholder!==undefined)ti.placeholder=CP.fmtNum(an.soma,2);
   
   const sc=$("cpSomaCupom");if(sc)sc.innerHTML=somaCupomHtml(rasc);
+  const fi=$("cpFaltaItens");if(fi)fi.innerHTML=faltaItensHtml(rasc);
   const cx=$("cpCaixa");if(cx)cx.innerHTML=caixaHtml(rasc);}
 CP.rcDig=function(i,k,txt,el){const l=rasc&&rasc.linhas[i];if(!l)return;l[k]=CP.numBR(txt);if(el&&el.classList&&k==="vUnit"){el.classList.toggle("sem-preco",!(+l.vUnit>0));if(+l.vUnit>0)el.removeAttribute("aria-invalid");else el.setAttribute("aria-invalid","true");}l.vTotal=CP.r2((+l.qtd||0)*(+l.vUnit||0));gravarRascLogo();atualizarTotais();};
 CP.rcDigCampo=function(k,txt){if(!rasc)return;rasc[k]=CP.numBR(txt);gravarRascLogo();atualizarTotais();};
@@ -7596,7 +7620,7 @@ function telaHistorico(){const meses=CP.mesesComCompras();const atual=CP.ymAtual
   const fechadas=CP.vivos("listas").filter(l=>l.status==="fechada").sort((a,b)=>String(b.fechada||b.criada).localeCompare(String(a.fechada||a.criada))).slice(0,12);
   return `<div class="card"><div class="flexbet"><select onchange="CP.ui.mes=this.value;CP.render()">${op.map(m=>`<option value="${m}" ${m===ui.mes?"selected":""}>${lblMes(m)}</option>`).join("")}</select>
       <span class="note" style="margin:0">${r.n} compra(s) · total <b>${F(r.total)}</b>${r.extras?` · a mais ${F(r.extras)}`:""}</span></div>
-    <div style="margin-top:8px">${cardVA(ui.mes)}</div></div>
+    <div style="margin-top:8px">${valeHistorico(ui.mes,cs)}</div></div>
   ${juntas(cs,c=>{const ex=(c.itens||[]).filter(x=>x.extra);return `<details class="card cp-compra"><summary><div class="flexbet"><span><b>${dataBR(c.data)}</b> · ${esc(CP.nomeMercado(c.mercadoId))}</span><span><b>${F(CP.totalCompra(c))}</b> <span class="pill">${esc(PAG[c.pagamento]||c.pagamento||"")}</span></span></div>
       <div class="note" style="margin:0">${(c.itens||[]).length} itens${ex.length?` · ${ex.length} a mais (${F(ex.reduce((s,x)=>s+(+x.vTotal||0),0))})`:""}${c.quem?" · por "+esc(c.quem):""}${c.origem==="nfce"?" · nota fiscal":""}</div></summary>
     <table style="margin-top:6px"><tr><th>Item</th><th class="n">Qtd</th><th class="n">Unit.</th><th class="n">Total</th></tr>${(c.itens||[]).map(x=>`<tr><td>${esc(x.desc)}${x.extra?' <span class="pill rose">a mais</span>':""}</td><td class="n">${esc(fmtQtd(x.qtd))}</td><td class="n">${F(x.vUnit)}</td><td class="n">${F(x.vTotal)}</td></tr>`).join("")}</table>
@@ -7637,10 +7661,11 @@ function telaMeses(){const ms=CP.mesesComCompras();const at=CP.ymAtual();
   const seta=d=>d>0?`<span class="up">▲ ${F(d)}</span>`:d<0?`<span class="down">▼ ${F(-d)}</span>`:"—";
   const topB=Object.entries(cmp.B.porProduto).sort((a,b)=>b[1]-a[1]).slice(0,10);
   return `<div class="card"><h3>Compras por mês</h3><div class="chartbox sm"><canvas id="cpGMeses"></canvas></div></div>
-  <div class="card"><div style="overflow-x:auto"><table><tr><th>Mês</th><th class="n">Total</th><th class="n">Compras</th><th class="n">Ticket médio</th><th class="n">VA recebido</th><th class="n">VA gasto</th><th class="n">Saldo VA</th><th class="n">Mercado nas Contas Casa</th><th class="n">vs. mês anterior</th></tr>
+  <div class="card"><div style="overflow-x:auto"><table><tr><th>Mês</th><th class="n">Total</th><th class="n">Compras</th><th class="n">Ticket médio</th><th class="n">Mercado nas Contas Casa</th><th class="n">vs. mês anterior</th></tr>
     ${rs.slice().reverse().map((r,i,arr)=>{const ant=arr[i+1];return `<tr><td>${lblMes(r.ym)}</td><td class="n"><b>${F(r.total)}</b></td><td class="n">${r.n}</td><td class="n">${r.n?F(r.total/r.n):"—"}</td>
-      <td class="n">${r.vaRecebido==null?"—":F(r.vaRecebido)}</td><td class="n">${F(r.va)}</td><td class="n ${r.vaSaldo<0?"rose":""}">${r.vaSaldo==null?"—":F(r.vaSaldo)}</td><td class="n">${r.mercadoFinancas==null?"—":F(r.mercadoFinancas)}</td><td class="n">${ant?seta(CP.r2(r.total-ant.total)):"—"}</td></tr>`;}).join("")}</table></div>
+      <td class="n">${r.mercadoFinancas==null?"—":F(r.mercadoFinancas)}</td><td class="n">${ant?seta(CP.r2(r.total-ant.total)):"—"}</td></tr>`;}).join("")}</table></div>
     <p class="note">"Mercado nas Contas Casa" é o que as finanças têm na categoria Mercado (contas + gastos avulsos), só para comparar — nada é alterado lá.</p></div>
+  ${valeMeses()}
   <div class="card"><h3>Comparar dois meses</h3><div class="row">${sel("cmpA",ui.cmpA)} → ${sel("cmpB",ui.cmpB)}<span>diferença: <b>${seta(cmp.total)}</b></span></div>
     <h3 style="margin-top:12px">Por seção</h3><table><tr><th>Seção</th><th class="n">${lblMes(ui.cmpA)}</th><th class="n">${lblMes(ui.cmpB)}</th><th class="n">Diferença</th></tr>
       ${cmp.secoes.map(s=>`<tr><td>${esc(s.nome)}</td><td class="n">${F(s.a)}</td><td class="n">${F(s.b)}</td><td class="n">${seta(s.dif)}</td></tr>`).join("")||'<tr><td colspan="4" class="note">Sem compras nesses meses.</td></tr>'}</table>
@@ -7809,8 +7834,7 @@ function posDesenho(){
   if(ui.aba==="meses"){const ms=[...new Set(CP.mesesComCompras().concat([CP.ymAtual()]))].sort().slice(-12),rs=ms.map(CP.resumoMes);
     grafico("cpGMeses",{type:"bar",data:{labels:ms.map(lblMes),datasets:[
       {label:"Vale-alimentação",data:rs.map(r=>r.va),backgroundColor:"#0d9488",stack:"s",borderRadius:3},
-      {label:"Outras formas",data:rs.map(r=>r.outros),backgroundColor:"#6366f1",stack:"s",borderRadius:3},
-      {type:"line",label:"VA recebido",data:rs.map(r=>r.vaRecebido),borderColor:"#f59e0b",backgroundColor:"#f59e0b",tension:.2,spanGaps:true}]},
+      {label:"Outras formas",data:rs.map(r=>r.outros),backgroundColor:"#6366f1",stack:"s",borderRadius:3}]},
       options:{maintainAspectRatio:false,scales:{x:{stacked:true},y:{stacked:true}},plugins:{legend:{position:"bottom"},tooltip:{callbacks:{label:c=>c.dataset.label+": "+F(c.raw)}}}}});}
 }
 })(CP);}catch(e){window.__erroModulo=(window.__erroModulo||[]).concat("48: "+e.message);}
