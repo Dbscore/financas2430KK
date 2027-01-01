@@ -4768,7 +4768,7 @@ const FB_DOC="casas/principal";
 // Versão do app/formato. Vai no documento da nuvem e as REGRAS do Firestore exigem v >= esta versão
 // para gravar: apps antigos (ainda abertos em algum aparelho) não conseguem mais sobrescrever os
 // dados. Se a nuvem tiver uma versão MAIOR que a deste app, ele para de gravar e pede para recarregar.
-const APP_VERSAO_TXT="2026.12.31-3";
+const APP_VERSAO_TXT="2026.12.31-4";
 // número inteiro da versão, tirado do texto: "2026.10.02-9" → 2026100209 (sobe a cada publicação)
 const APP_VERSAO=(t=>{const m=t.match(/^(\d{4})\.(\d{2})\.(\d{2})-(\d+)$/);return m?+(m[1]+m[2]+m[3]+m[4].padStart(2,"0")):0;})(APP_VERSAO_TXT);
 marcarVersaoLocal();
@@ -7623,11 +7623,20 @@ function telaHistorico(){const meses=CP.mesesComCompras();const atual=CP.ymAtual
     <div style="margin-top:8px">${valeHistorico(ui.mes,cs)}</div></div>
   ${juntas(cs,c=>{const ex=(c.itens||[]).filter(x=>x.extra);return `<details class="card cp-compra"><summary><div class="flexbet"><span><b>${dataBR(c.data)}</b> · ${esc(CP.nomeMercado(c.mercadoId))}</span><span><b>${F(CP.totalCompra(c))}</b> <span class="pill">${esc(PAG[c.pagamento]||c.pagamento||"")}</span></span></div>
       <div class="note" style="margin:0">${(c.itens||[]).length} itens${ex.length?` · ${ex.length} a mais (${F(ex.reduce((s,x)=>s+(+x.vTotal||0),0))})`:""}${c.quem?" · por "+esc(c.quem):""}${c.origem==="nfce"?" · nota fiscal":""}</div></summary>
+    <button class="btn cp-mini cp-nomemerc" style="margin-top:6px" onclick="CP.nomeMercadoCompra('${A(c.id)}')">✏️ ${c.mercadoId?"mudar o nome do mercado":"escrever o nome do mercado"}</button>
     <table style="margin-top:6px"><tr><th>Item</th><th class="n">Qtd</th><th class="n">Unit.</th><th class="n">Total</th></tr>${(c.itens||[]).map(x=>`<tr><td>${esc(x.desc)}${x.extra?' <span class="pill rose">a mais</span>':""}</td><td class="n">${esc(fmtQtd(x.qtd))}</td><td class="n">${F(x.vUnit)}</td><td class="n">${F(x.vTotal)}</td></tr>`).join("")}</table>
     ${c.desconto?`<p class="note">Descontos: ${F(c.desconto)}</p>`:""}${c.pagamento==="misto"?`<p class="note">VA: ${F(c.valorVA)} · outro: ${F(CP.totalCompra(c)-c.valorVA)}</p>`:""}
     <div class="row" style="margin-top:8px"><button class="btn primary" onclick="CP.repetir('compra','${A(c.id)}')">🔁 Repetir esta compra</button><button class="btn danger" onclick="CP.apagarCompra('${A(c.id)}')">apagar esta compra</button></div></details>`;})||`<div class="card"><p class="note">Nenhuma compra registrada em ${lblMes(ui.mes)}.</p></div>`}
   ${fechadas.length?`<div class="card"><h3>Listas anteriores</h3>${fechadas.map(l=>{const its=CP.itensDa(l.id);const f=its.filter(i=>i.estado==="faltou").length,o=its.filter(i=>i.estado==="outroMercado").length;
     return `<div class="flexbet cp-lin"><span>${esc(l.nome)} <span class="note" style="margin:0">${dataBR(l.fechada||l.criada)}</span></span><span class="note" style="margin:0">${l.arquivada&&!its.length?"arquivada (itens apagados)":its.length+" itens"}${f?` · ${f} faltaram`:""}${o?` · ${o} em outro mercado`:""} ${its.length?`<a href="#" onclick="CP.repetir('lista','${A(l.id)}');return false">repetir</a> · `:""}<a href="#" onclick="CP.reabrirLista('${A(l.id)}');return false">reabrir</a></span></div>`;}).join("")}</div>`:""}`;}
+// compra já salva com o nome errado (ou sem nome): a pessoa escreve como chama o mercado; com CNPJ, o nome vale para as próximas notas dele
+CP.nomeMercadoCompra=function(id){const c=CP.por("compras",id);if(!c||c._del)return;const atual=c.mercadoId&&CP.por("mercados",c.mercadoId);
+  const t=prompt("Como você chama o mercado desta compra?",atual?(atual.apelido||atual.nome):"");if(t==null)return;const n=t.replace(/\s+/g," ").trim().slice(0,60);if(!n)return;
+  const cnpj=atual?String(atual.cnpj||"").replace(/\D/g,""):(/^\d{44}$/.test(c.chave||"")?c.chave.slice(6,20):"");
+  let m=atual&&cnpj?atual:cnpj?CP.garantirMercado({cnpj,nome:n}):CP.vivos("mercados").find(x=>CP.norm(x.apelido||x.nome)===CP.norm(n))||CP.garantirMercado({nome:n});
+  if(cnpj||CP.norm(m.apelido||m.nome)===CP.norm(n)){m.apelido=n;if(!m.rede)m.rede=CP.redeDe(n);CP.salvarReg("mercados",m);}
+  if(c.mercadoId!==m.id){c.mercadoId=m.id;CP.salvarReg("compras",c);}
+  CP.precisaAnos=true;CP.gravar();CP.render();toast("✔ "+n);};
 CP.apagarCompra=function(id){if(!confirm("Apagar esta compra do histórico?"))return;CP.apagar("compras",id);CP.precisaAnos=true;CP.gravar();CP.render();};
 CP.reabrirLista=function(id){const l=CP.por("listas",id);if(!l)return;l.status="aberta";CP.salvarReg("listas",l);CP.gravar();ui.lista=id;CP.irAba("lista");};
 
@@ -9355,7 +9364,7 @@ try{const st=document.createElement("style");st.textContent=BOLHA;document.head.
     [globalThis,"",["exportar","importar","importarJuntar","resetar","restaurarBackupAuto","desfazerImportacao","esquecerAparelho",
       "importarExtrato","aplicarFolha","aplicarLinhaFerias","criarMetaPosFerias","transferirEnvelope","agendarHospedagem","agendarItemC","criarCenarioFerias","conciliar","puxarTodasPendentes","renomearConta"]],
     [CP,"CP.",["apagarCompra","excluirListas","excluirSelecionadas","ajustarCartao","originalCartao","editarCartao","novoCartao","removerCartao","financasCartao",
-      "salvarWorker","testarWorker","subirBackup","baixarBackup","restaurarAuto","arquivarListasTela","apelidoMercado","mercadoAqui","novoMercado"]],
+      "salvarWorker","testarWorker","subirBackup","baixarBackup","restaurarAuto","arquivarListasTela","apelidoMercado","mercadoAqui","novoMercado","nomeMercadoCompra"]],
     [BP,"BP.",["testarMercado","removerMercado","removerLojas","importarLojas","salvarCidade","infUsar"]]];
   const esconde=['[data-so-admin]','[onclick^="BP.infAbrir("]'];
   alvos.forEach(([dono,pre,nomes])=>nomes.forEach(n=>{
